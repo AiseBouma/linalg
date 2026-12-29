@@ -1,5 +1,5 @@
 // Tests of linalg: making matrices, solve (exact solutions, pivoting, singular and badly shaped matrices, random
-// systems checked with mulVec), rref, rank and det.
+// systems checked with mulVec), rref, rank, det, mul, inverse and the LU decomposition.
 
 // close says whether a and b differ by at most 1e-9 (relative to their size, at least 1).
 func close(a, b float) bool {
@@ -207,5 +207,210 @@ func testDet(t testing.T) {
 		}
 	} else {
 		t.error("det of a 2x3 matrix gives no error")
+	}
+}
+
+// randomMatrix makes an n x n matrix of values in [-10, 10) from the generator next; with dominant, the diagonal is
+// made large, so that the matrix is certainly not singular.
+func randomMatrix(n int, next func() float, dominant bool) Matrix {
+	a := new(n, n)
+	for i := 0; i < n; i++ {
+		for j := 0; j < n; j++ {
+			a.set(i, j, next())
+		}
+		if dominant {
+			a.set(i, i, a.at(i, i) + 25.0)
+		}
+	}
+	return a
+}
+
+// generator gives a function with the values of a linear congruential generator in [-10, 10).
+func generator(seed int) func() float {
+	return func() float {
+		seed = (seed * 1103515245 + 12345) % 2147483648
+		return float(seed % 2000) / 100.0 - 10.0
+	}
+}
+
+// closeMatrix says whether a and b have the same size and close values.
+func closeMatrix(a, b Matrix) bool {
+	return a.numRows() == b.numRows() && a.numCols() == b.numCols() && closeAll(a.data, b.data)
+}
+
+func testMul(t testing.T) {
+	a := matrix([][]float{[]float{1.0, 2.0, 3.0}, []float{4.0, 5.0, 6.0}})
+	b := matrix([][]float{[]float{7.0, 8.0}, []float{9.0, 10.0}, []float{11.0, 12.0}})
+	if a.mul(b).toRows() != [][]float{[]float{58.0, 64.0}, []float{139.0, 154.0}} {
+		t.errorf("mul: %v", a.mul(b).toRows())
+	}
+	if a.mul(identity(3)).toRows() != a.toRows() {
+		t.error("a times the identity is not a")
+	}
+	t.panicsWith(func() {
+		a.mul(a)
+	}, "linalg: mul of a 2x3 and a 2x3 matrix")
+}
+
+func testInverse(t testing.T) {
+	a := matrix([][]float{[]float{4.0, 7.0}, []float{2.0, 6.0}})
+	inv := a.inverse() else e {
+		t.fatal(e)
+		return
+	}
+	if !closeMatrix(inv, matrix([][]float{[]float{0.6, -0.7}, []float{-0.2, 0.4}})) {
+		t.errorf("inverse: %v", inv.toRows())
+	}
+	if a.at(0, 0) != 4.0 {
+		t.error("inverse changes the matrix")
+	}
+	// A zero where the first pivot would be: the inverse of a permutation is its transpose.
+	p := matrix([][]float{[]float{0.0, 1.0, 0.0}, []float{0.0, 0.0, 1.0}, []float{1.0, 0.0, 0.0}})
+	pi := p.inverse() else e {
+		t.fatal(e)
+		return
+	}
+	if pi.toRows() != [][]float{[]float{0.0, 0.0, 1.0}, []float{1.0, 0.0, 0.0}, []float{0.0, 1.0, 0.0}} {
+		t.errorf("inverse of a permutation: %v", pi.toRows())
+	}
+	next := generator(777)
+	for n := 1; n <= 10; n++ {
+		for round := 0; round < 10; round++ {
+			m := randomMatrix(n, next, true)
+			mi := m.inverse() else e {
+				t.fatalf("n = %d: %s", n, e)
+				return
+			}
+			if !closeMatrix(m.mul(mi), identity(n)) || !closeMatrix(mi.mul(m), identity(n)) {
+				t.errorf("n = %d: m times its inverse is not the identity: %v", n, m.mul(mi).toRows())
+			}
+		}
+	}
+	for _, c := range [](Matrix, string){
+		(matrix([][]float{[]float{1.0, 2.0}, []float{2.0, 4.0}}), "linalg.inverse: the matrix is singular"),
+		(new(2, 3), "linalg.inverse: the matrix is not square (2x3)"),
+	} {
+		if e := c.0.inverse().err() {
+			if e != c.1 {
+				t.errorf("got %q, want %q", e, c.1)
+			}
+		} else {
+			t.errorf("no error, want %q", c.1)
+		}
+	}
+	empty := new(0, 0).inverse() else e {
+		t.fatal(e)
+		return
+	}
+	if empty.numRows() != 0 {
+		t.error("the inverse of a 0x0 matrix is not 0x0")
+	}
+}
+
+func testLU(t testing.T) {
+	a := matrix([][]float{[]float{1.0, 2.0, 3.0}, []float{4.0, 5.0, 6.0}, []float{7.0, 8.0, 10.0}})
+	f := a.lu() else e {
+		t.fatal(e)
+		return
+	}
+	// Partial pivoting takes row 2 (with 7) first, then row 0 (|2 - 8/7| > |5 - 32/7|).
+	if f.permutation() != []int{2, 0, 1} {
+		t.errorf("permutation: %v", f.permutation())
+	}
+	if !closeMatrix(f.p().mul(a), f.l().mul(f.u())) {
+		t.errorf("P A != L U:\n%v\n%v", f.p().mul(a), f.l().mul(f.u()))
+	}
+	if !close(f.det(), -3.0) || f.singular() {
+		t.errorf("det: %v, singular: %v", f.det(), f.singular())
+	}
+	x := f.solve([]float{6.0, 15.0, 25.0}) else e {
+		t.fatal(e)
+		return
+	}
+	if !closeAll(x, []float{1.0, 1.0, 1.0}) {
+		t.errorf("solve: %v", x)
+	}
+	if a.at(2, 2) != 10.0 {
+		t.error("lu changes the matrix")
+	}
+	next := generator(4242)
+	for n := 1; n <= 10; n++ {
+		for round := 0; round < 10; round++ {
+			m := randomMatrix(n, next, round % 2 == 0)
+			g := m.lu() else e {
+				t.fatalf("n = %d: %s", n, e)
+				return
+			}
+			l, u := g.l(), g.u()
+			for i := 0; i < n; i++ {
+				if l.at(i, i) != 1.0 {
+					t.errorf("n = %d: the diagonal of L is not 1", n)
+				}
+				for j := i + 1; j < n; j++ {
+					if l.at(i, j) != 0.0 || u.at(j, i) != 0.0 {
+						t.errorf("n = %d: L or U is not triangular", n)
+					}
+				}
+				for j := 0; j < i; j++ {
+					if math.abs(l.at(i, j)) > 1.0 {
+						t.errorf("n = %d: a multiplier above 1: partial pivoting", n)
+					}
+				}
+			}
+			if !closeMatrix(g.p().mul(m), l.mul(u)) {
+				t.errorf("n = %d: P A != L U", n)
+			}
+			d := m.det() else e {
+				t.fatal(e)
+				return
+			}
+			if !close(g.det(), d) {
+				t.errorf("n = %d: LU.det %v, det %v", n, g.det(), d)
+			}
+			want := make([]float, n)
+			for i := 0; i < n; i++ {
+				want[i] = next()
+			}
+			y := g.solve(m.mulVec(want)) else e {
+				t.fatalf("n = %d: %s", n, e)
+				return
+			}
+			if !closeAll(y, want) {
+				t.errorf("n = %d: solve %v, want %v", n, y, want)
+			}
+		}
+	}
+}
+
+func testLUSingular(t testing.T) {
+	s := matrix([][]float{[]float{1.0, 2.0, 3.0}, []float{2.0, 4.0, 6.0}, []float{1.0, 0.0, 1.0}})
+	f := s.lu() else e {
+		t.fatal(e)
+		return
+	}
+	if !f.singular() || f.det() != 0.0 {
+		t.errorf("singular: %v, det: %v", f.singular(), f.det())
+	}
+	if !closeMatrix(f.p().mul(s), f.l().mul(f.u())) {
+		t.errorf("P A != L U for a singular matrix:\n%v\n%v", f.p().mul(s), f.l().mul(f.u()))
+	}
+	for _, c := range [](Result<[]float, string>, string){
+		(f.solve([]float{1.0, 2.0, 3.0}), "linalg.LU.solve: the matrix is singular"),
+		(f.solve([]float{1.0}), "linalg.LU.solve: the matrix has 3 rows, b has 1 values"),
+	} {
+		if e := c.0.err() {
+			if e != c.1 {
+				t.errorf("got %q, want %q", e, c.1)
+			}
+		} else {
+			t.errorf("no error, want %q", c.1)
+		}
+	}
+	if e := new(2, 3).lu().err() {
+		if e != "linalg.lu: the matrix is not square (2x3)" {
+			t.errorf("lu of a 2x3 matrix: %s", e)
+		}
+	} else {
+		t.error("lu of a 2x3 matrix gives no error")
 	}
 }

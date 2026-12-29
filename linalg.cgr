@@ -1,13 +1,14 @@
 // linalg: linear algebra for cgr, on matrices of floats.
 //
 // A Matrix has rows and columns of float numbers. Its methods solve systems of linear equations (solve), bring it into
-// reduced row echelon form (rref) and give its rank and determinant (rank, det). All of them work by Gaussian
-// elimination with partial pivoting: in every column the row with the largest value becomes the pivot, which keeps
-// the rounding errors small.
+// reduced row echelon form (rref), give its rank, determinant and inverse (rank, det, inverse) and its LU
+// decomposition (lu: P A = L U, to solve for many right-hand sides). All of them work by Gaussian elimination with
+// partial pivoting: in every column the row with the largest value becomes the pivot, which keeps the rounding errors
+// small.
 //
 // Whether a value counts as zero is decided with a tolerance relative to the size of the numbers of the matrix:
 // EPSILON times its largest absolute value (at least 1) times its largest dimension. A matrix whose pivots fall below
-// it is singular for solve, has a lower rank, and has determinant 0.
+// it is singular for solve, inverse and LU.solve, has a lower rank, and has determinant 0.
 
 // EPSILON is the relative tolerance below which a pivot counts as zero (see the top of this module).
 const EPSILON = 1e-12
@@ -115,6 +116,26 @@ func (m Matrix) mulVec(v []float) []float {
 	return r
 }
 
+// mul gives the matrix product m o; o must have as many rows as m has columns.
+func (m Matrix) mul(o Matrix) Matrix {
+	if o.rows != m.cols {
+		panic("linalg: mul of a " + m.shape() + " and a " + o.shape() + " matrix")
+	}
+	r := new(m.rows, o.cols)
+	for i := 0; i < m.rows; i++ {
+		for k := 0; k < m.cols; k++ {
+			f := m.data[i * m.cols + k]
+			if f == 0.0 {
+				continue
+			}
+			for j := 0; j < o.cols; j++ {
+				r.data[i * o.cols + j] += f * o.data[k * o.cols + j]
+			}
+		}
+	}
+	return r
+}
+
 // toString shows m row by row, as println does.
 func (m Matrix) toString() string {
 	s := ""
@@ -190,6 +211,184 @@ func (m Matrix) det() Result<float, string> {
 		d *= r.data[i * m.cols + i]
 	}
 	return Ok(d)
+}
+
+// inverse gives the inverse of m, which must be square and not singular: the matrix x with m x = x m = identity. It
+// solves m x = e for every column e of the identity, with one LU decomposition of m.
+func (m Matrix) inverse() Result<Matrix, string> {
+	if m.rows != m.cols {
+		return Err("linalg.inverse: the matrix is not square (" + m.shape() + ")")
+	}
+	f := m.lu() else e {
+		return Err(e)
+	}
+	if f.isSingular {
+		return Err("linalg.inverse: the matrix is singular")
+	}
+	n := m.rows
+	inv := new(n, n)
+	e := make([]float, n)
+	for j := 0; j < n; j++ {
+		for i := 0; i < n; i++ {
+			e[i] = 0.0
+		}
+		e[j] = 1.0
+		x := f.substitute(e)
+		for i := 0; i < n; i++ {
+			inv.data[i * n + j] = x[i]
+		}
+	}
+	return Ok(inv)
+}
+
+// LU is the LU decomposition of a square matrix A with partial pivoting: P A = L U, with P a permutation of the rows,
+// L lower triangular with ones on its diagonal, and U upper triangular. Make one with m.lu(); it solves m x = b for
+// many b at the cost of only the substitutions. The fields are for the library: use the methods.
+type LU struct {
+	factors    Matrix // U on and above the diagonal, the multipliers of L below it
+	perm       []int  // row i of P A is row perm[i] of A
+	sign       float  // the sign of the permutation: 1.0 or -1.0
+	isSingular bool   // a pivot counted as zero
+}
+
+// lu gives the LU decomposition of m, which must be square (m itself does not change). A singular matrix has one too,
+// with a zero on the diagonal of U: then singular() is true and solve gives an error.
+func (m Matrix) lu() Result<LU, string> {
+	if m.rows != m.cols {
+		return Err("linalg.lu: the matrix is not square (" + m.shape() + ")")
+	}
+	n := m.rows
+	a := m.copy()
+	perm := make([]int, n)
+	for i := 0; i < n; i++ {
+		perm[i] = i
+	}
+	f := LU{factors: a, perm: perm, sign: 1.0}
+	tol := m.tolerance()
+	for k := 0; k < n; k++ {
+		best := k
+		for i := k + 1; i < n; i++ {
+			if math.abs(a.data[i * n + k]) > math.abs(a.data[best * n + k]) {
+				best = i
+			}
+		}
+		if math.abs(a.data[best * n + k]) <= tol {
+			// No pivot in this column: what counts as zero becomes zero, and L gets no multipliers here.
+			for i := k; i < n; i++ {
+				a.data[i * n + k] = 0.0
+			}
+			f.isSingular = true
+			continue
+		}
+		if best != k {
+			a.swapRows(best, k)
+			perm[best], perm[k] = perm[k], perm[best]
+			f.sign = -f.sign
+		}
+		p := a.data[k * n + k]
+		for i := k + 1; i < n; i++ {
+			g := a.data[i * n + k] / p
+			a.data[i * n + k] = g
+			if g == 0.0 {
+				continue
+			}
+			for j := k + 1; j < n; j++ {
+				a.data[i * n + j] -= g * a.data[k * n + j]
+			}
+		}
+	}
+	return Ok(f)
+}
+
+// l is the lower triangular factor L, with ones on its diagonal.
+func (f LU) l() Matrix {
+	n := f.factors.rows
+	r := identity(n)
+	for i := 0; i < n; i++ {
+		for j := 0; j < i; j++ {
+			r.data[i * n + j] = f.factors.data[i * n + j]
+		}
+	}
+	return r
+}
+
+// u is the upper triangular factor U.
+func (f LU) u() Matrix {
+	n := f.factors.rows
+	r := new(n, n)
+	for i := 0; i < n; i++ {
+		for j := i; j < n; j++ {
+			r.data[i * n + j] = f.factors.data[i * n + j]
+		}
+	}
+	return r
+}
+
+// p is the permutation matrix P: row i has its 1 in column permutation()[i].
+func (f LU) p() Matrix {
+	n := f.factors.rows
+	r := new(n, n)
+	for i := 0; i < n; i++ {
+		r.data[i * n + f.perm[i]] = 1.0
+	}
+	return r
+}
+
+// permutation gives the permutation as positions (a copy): row i of P A is row permutation()[i] of A.
+func (f LU) permutation() []int {
+	return f.perm.copy()
+}
+
+// singular says whether the matrix is singular (a pivot counted as zero).
+func (f LU) singular() bool {
+	return f.isSingular
+}
+
+// det is the determinant of the matrix: the product of the diagonal of U, with the sign of the permutation.
+func (f LU) det() float {
+	if f.isSingular {
+		return 0.0
+	}
+	n := f.factors.rows
+	d := f.sign
+	for i := 0; i < n; i++ {
+		d *= f.factors.data[i * n + i]
+	}
+	return d
+}
+
+// solve gives the x for which A x = b, by forward and back substitution; b must have a value for each row of A.
+func (f LU) solve(b []float) Result<[]float, string> {
+	if b.len() != f.factors.rows {
+		return Err("linalg.LU.solve: the matrix has " + strings.itoa(f.factors.rows) + " rows, b has " + strings.itoa(b.len()) +
+			" values")
+	}
+	if f.isSingular {
+		return Err("linalg.LU.solve: the matrix is singular")
+	}
+	return Ok(f.substitute(b))
+}
+
+// substitute solves L y = P b and then U x = y, for a matrix that is not singular.
+private func (f LU) substitute(b []float) []float {
+	n := f.factors.rows
+	a := f.factors.data
+	x := make([]float, n)
+	for i := 0; i < n; i++ {
+		sum := b[f.perm[i]]
+		for j := 0; j < i; j++ {
+			sum -= a[i * n + j] * x[j]
+		}
+		x[i] = sum
+	}
+	for i := n - 1; i >= 0; i-- {
+		sum := x[i]
+		for j := i + 1; j < n; j++ {
+			sum -= a[i * n + j] * x[j]
+		}
+		x[i] = sum / a[i * n + i]
+	}
+	return x
 }
 
 // Elimination is what eliminate found: the column of the pivot of each row that has one, and the sign of the row

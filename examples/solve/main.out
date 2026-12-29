@@ -1,5 +1,19 @@
 x, y, z: 2 3 -1
 determinant: -1  rank: 3
+a times its inverse:
+[1 0 0]
+[0 1 0]
+[0 0 1]
+LU decomposition, rows in the order [1 2 0]
+L:
+[1 0 0]
+[0.666667 1 0]
+[-0.666667 0.2 1]
+U:
+[-3 -1 2]
+[0 1.666667 0.666667]
+[0 0 0.2]
+solved again with the LU decomposition, for b = [1 0 0]: 4 -2 5
 reduced row echelon form of a 2x3 matrix:
 [1 0 -1]
 [0 1 2]
