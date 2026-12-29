@@ -1,0 +1,37 @@
+// An example of the package linalg: a system of three linear equations, solved by Gaussian elimination.
+//
+//	 2x + y -  z =   8
+//	-3x - y + 2z = -11
+//	-2x + y + 2z =  -3
+//
+// In a project of your own: cgrc get github.com/AiseBouma/linalg, then cgrc -run main.cgr. (This folder uses the
+// package of the repository around it, with replace in cgr.mod.)
+
+import "github.com/AiseBouma/linalg"
+
+func main() {
+	a := linalg.fromRows([][]float{
+		[]float{2.0, 1.0, -1.0},
+		[]float{-3.0, -1.0, 2.0},
+		[]float{-2.0, 1.0, 2.0},
+	}) else e {
+		println(e)
+		return
+	}
+	x := a.solve([]float{8.0, -11.0, -3.0}) else e {
+		println(e)
+		return
+	}
+	println("x, y, z:", math.round(x[0]), math.round(x[1]), math.round(x[2]))
+	d := a.det() else e {
+		println(e)
+		return
+	}
+	println("determinant:", math.round(d), " rank:", a.rank())
+	println("reduced row echelon form of a 2x3 matrix:")
+	m := linalg.fromRows([][]float{[]float{1.0, 2.0, 3.0}, []float{4.0, 5.0, 6.0}}) else e {
+		println(e)
+		return
+	}
+	println(m.rref())
+}

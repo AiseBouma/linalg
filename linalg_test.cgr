@@ -1,0 +1,211 @@
+// Tests of linalg: making matrices, solve (exact solutions, pivoting, singular and badly shaped matrices, random
+// systems checked with mulVec), rref, rank and det.
+
+// close says whether a and b differ by at most 1e-9 (relative to their size, at least 1).
+func close(a, b float) bool {
+	return math.abs(a - b) <= 1e-9 * math.max(1.0, math.max(math.abs(a), math.abs(b)))
+}
+
+// closeAll says whether the arrays have the same length and close values.
+func closeAll(a, b []float) bool {
+	if a.len() != b.len() {
+		return false
+	}
+	for i := 0; i < a.len(); i++ {
+		if !close(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// matrix makes a matrix of rows that are known to be right.
+func matrix(rows [][]float) Matrix {
+	return fromRows(rows) else e {
+		panic(e)
+	}
+}
+
+func testMake(t testing.T) {
+	m := new(2, 3)
+	if m.numRows() != 2 || m.numCols() != 3 || m.at(1, 2) != 0.0 {
+		t.errorf("new(2, 3): %v", m.toRows())
+	}
+	m.set(1, 2, 5.0)
+	if m.at(1, 2) != 5.0 || m.row(1) != []float{0.0, 0.0, 5.0} {
+		t.errorf("set: %v", m.toRows())
+	}
+	id := identity(3)
+	if id.toRows() != [][]float{[]float{1.0, 0.0, 0.0}, []float{0.0, 1.0, 0.0}, []float{0.0, 0.0, 1.0}} {
+		t.errorf("identity(3): %v", id.toRows())
+	}
+	c := m.copy()
+	c.set(0, 0, 7.0)
+	if m.at(0, 0) != 0.0 {
+		t.error("copy shares its values")
+	}
+	if e := fromRows([][]float{[]float{1.0, 2.0}, []float{3.0}}).err() {
+		if e != "linalg.fromRows: row 1 has 1 values, row 0 has 2" {
+			t.errorf("fromRows of ragged rows: %s", e)
+		}
+	} else {
+		t.error("fromRows accepts ragged rows")
+	}
+	if m.toString() != "[0 0 0]\n[0 0 5]" {
+		t.errorf("toString: %q", m.toString())
+	}
+	t.panicsWith(func() {
+		m.at(2, 0)
+	}, "linalg: position (2, 0) is outside the 2x3 matrix")
+}
+
+func testSolve(t testing.T) {
+	// 2x + y - z = 8, -3x - y + 2z = -11, -2x + y + 2z = -3: x = 2, y = 3, z = -1.
+	a := matrix([][]float{[]float{2.0, 1.0, -1.0}, []float{-3.0, -1.0, 2.0}, []float{-2.0, 1.0, 2.0}})
+	x := a.solve([]float{8.0, -11.0, -3.0}) else e {
+		t.fatal(e)
+		return
+	}
+	if !closeAll(x, []float{2.0, 3.0, -1.0}) {
+		t.errorf("solve: %v", x)
+	}
+	if a.at(0, 0) != 2.0 || a.at(2, 2) != 2.0 {
+		t.error("solve changes the matrix")
+	}
+	// A zero where the first pivot would be without pivoting.
+	p := matrix([][]float{[]float{0.0, 1.0}, []float{1.0, 0.0}})
+	y := p.solve([]float{3.0, 4.0}) else e {
+		t.fatal(e)
+		return
+	}
+	if !closeAll(y, []float{4.0, 3.0}) {
+		t.errorf("solve with a zero pivot: %v", y)
+	}
+	// A tiny first pivot: without partial pivoting the answer would be far off.
+	q := matrix([][]float{[]float{1e-20, 1.0}, []float{1.0, 1.0}})
+	z := q.solve([]float{1.0, 2.0}) else e {
+		t.fatal(e)
+		return
+	}
+	if !closeAll(z, []float{1.0, 1.0}) {
+		t.errorf("solve with a tiny pivot: %v", z)
+	}
+}
+
+func testSolveErrors(t testing.T) {
+	singular := matrix([][]float{[]float{1.0, 2.0}, []float{2.0, 4.0}})
+	for _, c := range [](Matrix, []float, string){
+		(singular, []float{1.0, 2.0}, "linalg.solve: the matrix is singular"),
+		(new(2, 3), []float{1.0, 2.0}, "linalg.solve: the matrix is not square (2x3)"),
+		(identity(2), []float{1.0}, "linalg.solve: the matrix has 2 rows, b has 1 values"),
+		(new(3, 3), []float{0.0, 0.0, 0.0}, "linalg.solve: the matrix is singular"),
+	} {
+		if e := c.0.solve(c.1).err() {
+			if e != c.2 {
+				t.errorf("got %q, want %q", e, c.2)
+			}
+		} else {
+			t.errorf("no error, want %q", c.2)
+		}
+	}
+	// Nearly singular within the tolerance (rounding of 0.1 + 0.2), relative to the size of the values.
+	big := matrix([][]float{[]float{1e6, 2e6}, []float{0.5e6, 1e6 + 1e-7}})
+	if big.solve([]float{1.0, 2.0}).isOk() {
+		t.error("a matrix that is singular within the tolerance is solved")
+	}
+}
+
+// testSolveRandom solves random systems (with a known solution) and checks the answer with mulVec.
+func testSolveRandom(t testing.T) {
+	seed := 12345
+	next := func() float { // a value in [-10, 10), from a linear congruential generator
+		seed = (seed * 1103515245 + 12345) % 2147483648
+		return float(seed % 2000) / 100.0 - 10.0
+	}
+	for n := 1; n <= 12; n++ {
+		for round := 0; round < 20; round++ {
+			a := new(n, n)
+			for i := 0; i < n; i++ {
+				for j := 0; j < n; j++ {
+					a.set(i, j, next())
+				}
+				a.set(i, i, a.at(i, i) + 25.0) // diagonally dominant, so certainly not singular
+			}
+			want := make([]float, n)
+			for i := 0; i < n; i++ {
+				want[i] = next()
+			}
+			x := a.solve(a.mulVec(want)) else e {
+				t.fatalf("n = %d: %s", n, e)
+				return
+			}
+			if !closeAll(x, want) {
+				t.errorf("n = %d: got %v, want %v", n, x, want)
+			}
+		}
+	}
+}
+
+func testRref(t testing.T) {
+	m := matrix([][]float{[]float{1.0, 2.0, -1.0, -4.0}, []float{2.0, 3.0, -1.0, -11.0}, []float{-2.0, 0.0, -3.0, 22.0}})
+	want := [][]float{[]float{1.0, 0.0, 0.0, -8.0}, []float{0.0, 1.0, 0.0, 1.0}, []float{0.0, 0.0, 1.0, -2.0}}
+	r := m.rref()
+	for i := 0; i < 3; i++ {
+		if !closeAll(r.row(i), want[i]) {
+			t.errorf("rref row %d: %v, want %v", i, r.row(i), want[i])
+		}
+	}
+	if m.at(0, 0) != 1.0 || m.at(2, 3) != 22.0 {
+		t.error("rref changes the matrix")
+	}
+	// Dependent rows: the last row becomes zero, and the second pivot is in column 2.
+	d := matrix([][]float{[]float{1.0, 2.0, 3.0}, []float{2.0, 4.0, 7.0}, []float{3.0, 6.0, 10.0}})
+	rd := d.rref()
+	wantD := [][]float{[]float{1.0, 2.0, 0.0}, []float{0.0, 0.0, 1.0}, []float{0.0, 0.0, 0.0}}
+	for i := 0; i < 3; i++ {
+		if !closeAll(rd.row(i), wantD[i]) {
+			t.errorf("rref of dependent rows, row %d: %v, want %v", i, rd.row(i), wantD[i])
+		}
+	}
+}
+
+func testRank(t testing.T) {
+	for _, c := range [](Matrix, int){
+		(identity(4), 4),
+		(new(3, 2), 0),
+		(matrix([][]float{[]float{1.0, 2.0, 3.0}, []float{2.0, 4.0, 6.0}}), 1),
+		(matrix([][]float{[]float{1.0, 2.0, 3.0}, []float{2.0, 4.0, 7.0}, []float{3.0, 6.0, 10.0}}), 2),
+		(matrix([][]float{[]float{1.0, 2.0}, []float{3.0, 4.0}, []float{5.0, 6.0}}), 2),
+		(new(0, 0), 0),
+	} {
+		if c.0.rank() != c.1 {
+			t.errorf("rank of %v: %d, want %d", c.0.toRows(), c.0.rank(), c.1)
+		}
+	}
+}
+
+func testDet(t testing.T) {
+	for _, c := range [](Matrix, float){
+		(identity(3), 1.0),
+		(matrix([][]float{[]float{3.0, 8.0}, []float{4.0, 6.0}}), -14.0),
+		(matrix([][]float{[]float{6.0, 1.0, 1.0}, []float{4.0, -2.0, 5.0}, []float{2.0, 8.0, 7.0}}), -306.0),
+		(matrix([][]float{[]float{0.0, 1.0}, []float{1.0, 0.0}}), -1.0),
+		(matrix([][]float{[]float{1.0, 2.0}, []float{2.0, 4.0}}), 0.0),
+		(new(0, 0), 1.0),
+	} {
+		d := c.0.det() else e {
+			t.fatal(e)
+			return
+		}
+		if !close(d, c.1) {
+			t.errorf("det of %v: %v, want %v", c.0.toRows(), d, c.1)
+		}
+	}
+	if e := new(2, 3).det().err() {
+		if e != "linalg.det: the matrix is not square (2x3)" {
+			t.errorf("det of a 2x3 matrix: %s", e)
+		}
+	} else {
+		t.error("det of a 2x3 matrix gives no error")
+	}
+}

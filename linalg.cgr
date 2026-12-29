@@ -1,0 +1,282 @@
+// linalg: linear algebra for cgr, on matrices of floats.
+//
+// A Matrix has rows and columns of float numbers. Its methods solve systems of linear equations (solve), bring it into
+// reduced row echelon form (rref) and give its rank and determinant (rank, det). All of them work by Gaussian
+// elimination with partial pivoting: in every column the row with the largest value becomes the pivot, which keeps
+// the rounding errors small.
+//
+// Whether a value counts as zero is decided with a tolerance relative to the size of the numbers of the matrix:
+// EPSILON times its largest absolute value (at least 1) times its largest dimension. A matrix whose pivots fall below
+// it is singular for solve, has a lower rank, and has determinant 0.
+
+// EPSILON is the relative tolerance below which a pivot counts as zero (see the top of this module).
+const EPSILON = 1e-12
+
+// Matrix is a matrix of rows x cols float numbers. The fields are for the library: use the methods.
+type Matrix struct {
+	rows int
+	cols int
+	data []float // row by row: the value in row i and column j is data[i * cols + j]
+}
+
+// new makes a matrix of rows x cols zeros.
+func new(rows, cols int) Matrix {
+	if rows < 0 || cols < 0 {
+		panic("linalg.new: a matrix cannot have a negative number of rows or columns")
+	}
+	data := make([]float, rows * cols)
+	return Matrix{rows: rows, cols: cols, data: data}
+}
+
+// identity makes the n x n identity matrix: 1 on the diagonal, 0 elsewhere.
+func identity(n int) Matrix {
+	m := new(n, n)
+	for i := 0; i < n; i++ {
+		m.data[i * n + i] = 1.0
+	}
+	return m
+}
+
+// fromRows makes a matrix of the rows, which must all have the same length.
+func fromRows(rows [][]float) Result<Matrix, string> {
+	cols := 0
+	if rows.len() > 0 {
+		cols = rows[0].len()
+	}
+	m := new(rows.len(), cols)
+	for i, row := range rows {
+		if row.len() != cols {
+			return Err("linalg.fromRows: row " + strings.itoa(i) + " has " + strings.itoa(row.len()) + " values, row 0 has " +
+				strings.itoa(cols))
+		}
+		for j, v := range row {
+			m.data[i * cols + j] = v
+		}
+	}
+	return Ok(m)
+}
+
+// numRows is the number of rows of m.
+func (m Matrix) numRows() int {
+	return m.rows
+}
+
+// numCols is the number of columns of m.
+func (m Matrix) numCols() int {
+	return m.cols
+}
+
+// at is the value in row i and column j (both counted from 0).
+func (m Matrix) at(i, j int) float {
+	m.check(i, j)
+	return m.data[i * m.cols + j]
+}
+
+// set changes the value in row i and column j to v.
+func (m Matrix) set(i, j int, v float) {
+	m.check(i, j)
+	m.data[i * m.cols + j] = v
+}
+
+// row is a copy of row i.
+func (m Matrix) row(i int) []float {
+	m.check(i, 0)
+	return m.data[i * m.cols..(i + 1) * m.cols]
+}
+
+// toRows gives the values of m as an array of rows (a copy).
+func (m Matrix) toRows() [][]float {
+	var rows [][]float
+	for i := 0; i < m.rows; i++ {
+		rows.append(m.data[i * m.cols..(i + 1) * m.cols])
+	}
+	return rows
+}
+
+// copy is a new matrix with the same values.
+func (m Matrix) copy() Matrix {
+	return Matrix{rows: m.rows, cols: m.cols, data: m.data.copy()}
+}
+
+// mulVec gives the product of m and the vector v, which has a value for each column of m.
+func (m Matrix) mulVec(v []float) []float {
+	if v.len() != m.cols {
+		panic("linalg: mulVec of a matrix with " + strings.itoa(m.cols) + " columns and a vector of " + strings.itoa(v.len()) +
+			" values")
+	}
+	r := make([]float, m.rows)
+	for i := 0; i < m.rows; i++ {
+		sum := 0.0
+		for j := 0; j < m.cols; j++ {
+			sum += m.data[i * m.cols + j] * v[j]
+		}
+		r[i] = sum
+	}
+	return r
+}
+
+// toString shows m row by row, as println does.
+func (m Matrix) toString() string {
+	s := ""
+	for i := 0; i < m.rows; i++ {
+		if i > 0 {
+			s += "\n"
+		}
+		s += fmt.sprintf("%v", m.data[i * m.cols..(i + 1) * m.cols])
+	}
+	return s
+}
+
+// solve gives the x for which m x = b, by Gaussian elimination with partial pivoting and back substitution. m must be
+// square and not singular, and b must have a value for each row of m.
+func (m Matrix) solve(b []float) Result<[]float, string> {
+	if m.rows != m.cols {
+		return Err("linalg.solve: the matrix is not square (" + m.shape() + ")")
+	}
+	if b.len() != m.rows {
+		return Err("linalg.solve: the matrix has " + strings.itoa(m.rows) + " rows, b has " + strings.itoa(b.len()) + " values")
+	}
+	n := m.rows
+	a := new(n, n + 1) // the augmented matrix [m | b]
+	for i := 0; i < n; i++ {
+		for j := 0; j < n; j++ {
+			a.data[i * (n + 1) + j] = m.data[i * n + j]
+		}
+		a.data[i * (n + 1) + n] = b[i]
+	}
+	e := a.eliminate(n, false, m.tolerance())
+	if e.pivots.len() < n {
+		return Err("linalg.solve: the matrix is singular")
+	}
+	// Back substitution on the upper triangle.
+	x := make([]float, n)
+	for i := n - 1; i >= 0; i-- {
+		sum := a.data[i * (n + 1) + n]
+		for j := i + 1; j < n; j++ {
+			sum -= a.data[i * (n + 1) + j] * x[j]
+		}
+		x[i] = sum / a.data[i * (n + 1) + i]
+	}
+	return Ok(x)
+}
+
+// rref gives the reduced row echelon form of m (m itself does not change): Gauss-Jordan elimination, so that every
+// row starts with a 1 (its pivot) in a column with zeros above and below it, and the rows of zeros come last.
+func (m Matrix) rref() Matrix {
+	r := m.copy()
+	r.eliminate(r.cols, true, m.tolerance())
+	return r
+}
+
+// rank is the number of linearly independent rows (or columns) of m: the number of pivots of its echelon form.
+func (m Matrix) rank() int {
+	r := m.copy()
+	return r.eliminate(r.cols, false, m.tolerance()).pivots.len()
+}
+
+// det is the determinant of m, which must be square: the product of the pivots of its echelon form, with the sign
+// of the row swaps. A singular matrix has determinant 0.
+func (m Matrix) det() Result<float, string> {
+	if m.rows != m.cols {
+		return Err("linalg.det: the matrix is not square (" + m.shape() + ")")
+	}
+	r := m.copy()
+	e := r.eliminate(r.cols, false, m.tolerance())
+	if e.pivots.len() < m.rows {
+		return Ok(0.0)
+	}
+	d := e.sign
+	for i := 0; i < m.rows; i++ {
+		d *= r.data[i * m.cols + i]
+	}
+	return Ok(d)
+}
+
+// Elimination is what eliminate found: the column of the pivot of each row that has one, and the sign of the row
+// swaps (1.0 or -1.0).
+private type Elimination struct {
+	pivots []int
+	sign   float
+}
+
+// eliminate brings m into row echelon form in place, using the first cols columns for pivots: for each column the row
+// with the largest absolute value (from the rows that have no pivot yet) is swapped up and its multiples are
+// subtracted from the rows below it. With reduce, the pivot rows are also divided by their pivot and the values above
+// the pivots are made zero (reduced row echelon form). A value of at most tol counts as zero.
+private func (m Matrix) eliminate(cols int, reduce bool, tol float) Elimination {
+	e := Elimination{sign: 1.0}
+	r := 0 // the next row to get a pivot
+	for c := 0; c < cols && r < m.rows; c++ {
+		best := r
+		for i := r + 1; i < m.rows; i++ {
+			if math.abs(m.data[i * m.cols + c]) > math.abs(m.data[best * m.cols + c]) {
+				best = i
+			}
+		}
+		if math.abs(m.data[best * m.cols + c]) <= tol {
+			for i := r; i < m.rows; i++ {
+				m.data[i * m.cols + c] = 0.0 // so that what counts as zero is zero
+			}
+			continue
+		}
+		if best != r {
+			m.swapRows(best, r)
+			e.sign = -e.sign
+		}
+		p := m.data[r * m.cols + c]
+		if reduce {
+			for j := c; j < m.cols; j++ {
+				m.data[r * m.cols + j] /= p
+			}
+			p = 1.0
+		}
+		first := r + 1
+		if reduce {
+			first = 0
+		}
+		for i := first; i < m.rows; i++ {
+			if i == r {
+				continue
+			}
+			f := m.data[i * m.cols + c] / p
+			if f == 0.0 {
+				continue
+			}
+			m.data[i * m.cols + c] = 0.0
+			for j := c + 1; j < m.cols; j++ {
+				m.data[i * m.cols + j] -= f * m.data[r * m.cols + j]
+			}
+		}
+		e.pivots.append(c)
+		r++
+	}
+	return e
+}
+
+// tolerance is the value up to which a pivot of m counts as zero (see the top of this module).
+private func (m Matrix) tolerance() float {
+	largest := 1.0
+	for _, v := range m.data {
+		largest = math.max(largest, math.abs(v))
+	}
+	return EPSILON * largest * float(math.max(1, math.max(m.rows, m.cols)))
+}
+
+// swapRows swaps rows i and k of m.
+private func (m Matrix) swapRows(i, k int) {
+	for j := 0; j < m.cols; j++ {
+		m.data[i * m.cols + j], m.data[k * m.cols + j] = m.data[k * m.cols + j], m.data[i * m.cols + j]
+	}
+}
+
+// check panics if (i, j) is not a position in m.
+private func (m Matrix) check(i, j int) {
+	if i < 0 || i >= m.rows || j < 0 || j >= m.cols {
+		panic("linalg: position (" + strings.itoa(i) + ", " + strings.itoa(j) + ") is outside the " + m.shape() + " matrix")
+	}
+}
+
+// shape shows the size of m, like 2x3.
+private func (m Matrix) shape() string {
+	return strings.itoa(m.rows) + "x" + strings.itoa(m.cols)
+}

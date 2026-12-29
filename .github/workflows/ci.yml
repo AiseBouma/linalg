@@ -1,0 +1,31 @@
+# Tests the package with the cgrc of a cgr release: formatting, the tests, and the example against its output.
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      CGR_VERSION: 0.9.3
+      CGR_SHA256: 6ff4e26acf8496d998dedbb3b95bf6854308f0b45e164a11c72b18e1ece4ba41
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cgrc
+        run: |
+          bundle=cgr-$CGR_VERSION-linux-x86_64
+          curl -fsSL -o cgr.tar.gz https://github.com/AiseBouma/cgr/releases/download/v$CGR_VERSION/$bundle.tar.gz
+          echo "$CGR_SHA256  cgr.tar.gz" | sha256sum -c
+          tar xzf cgr.tar.gz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$bundle" >> "$GITHUB_PATH"
+      - name: Formatting
+        run: |
+          out=$(cgrc fmt -l .)
+          if [ -n "$out" ]; then echo "not formatted with cgrc fmt:"; echo "$out"; exit 1; fi
+      - name: Tests
+        run: cgrc test -v .
+      - name: Example
+        working-directory: examples/solve
+        run: |
+          cgrc -o solve main.cgr
+          ./solve | diff main.out -

@@ -1,0 +1,5 @@
+x, y, z: 2 3 -1
+determinant: -1  rank: 3
+reduced row echelon form of a 2x3 matrix:
+[1 0 -1]
+[0 1 2]
