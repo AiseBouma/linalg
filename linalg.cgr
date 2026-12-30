@@ -189,6 +189,14 @@ func (m Matrix) rref() Matrix {
 	return r
 }
 
+// pivots gives the columns of the pivots of the echelon form of m (the same as of its reduced row echelon form), from
+// left to right: in rref(), row i has its leading 1 in column pivots()[i]. The other columns are those of the free
+// variables of a system of equations with m as its matrix.
+func (m Matrix) pivots() []int {
+	r := m.copy()
+	return r.eliminate(r.cols, false, m.tolerance()).pivots
+}
+
 // rank is the number of linearly independent rows (or columns) of m: the number of pivots of its echelon form.
 func (m Matrix) rank() int {
 	r := m.copy()
