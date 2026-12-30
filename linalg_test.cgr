@@ -1,5 +1,5 @@
 // Tests of linalg: making matrices, solve (exact solutions, pivoting, singular and badly shaped matrices, random
-// systems checked with mulVec), rref, rank, det, mul, inverse and the LU decomposition.
+// systems checked with mulVec), solveAll, rref, rank, pivots, det, mul, inverse and the LU decomposition.
 
 // close says whether a and b differ by at most 1e-9 (relative to their size, at least 1).
 func close(a, b float) bool {
@@ -427,6 +427,116 @@ func testPivots(t testing.T) {
 		}
 		if c.0.pivots().len() != c.0.rank() {
 			t.errorf("pivots and rank of %v differ", c.0.toRows())
+		}
+	}
+}
+
+func testSolveAll(t testing.T) {
+	// x + 2y = 3 and 2x + 4y = 6: y is free, and every solution is (3 - 2t, t).
+	a := matrix([][]float{[]float{1.0, 2.0}, []float{2.0, 4.0}})
+	s := a.solveAll([]float{3.0, 6.0}) else e {
+		t.fatal(e)
+		return
+	}
+	if !closeAll(s.particular, []float{3.0, 0.0}) || s.basis.len() != 1 || !closeAll(s.basis[0], []float{-2.0, 1.0}) ||
+		s.free != []int{1} {
+		t.errorf("solveAll: %v %v %v", s.particular, s.basis, s.free)
+	}
+	if !closeAll(s.at([]float{5.0}), []float{-7.0, 5.0}) {
+		t.errorf("at(5): %v", s.at([]float{5.0}))
+	}
+	t.panicsWith(func() {
+		s.at([]float{})
+	}, "linalg: Solutions.at with 0 values for 1 free variables")
+	// The same system with no solution, and a b of the wrong length.
+	for _, c := range [](Matrix, []float, string){
+		(a, []float{3.0, 7.0}, "linalg.solveAll: there is no solution"),
+		(a, []float{3.0}, "linalg.solveAll: the matrix has 2 rows, b has 1 values"),
+		(matrix([][]float{[]float{1.0}, []float{1.0}}), []float{1.0, 2.0}, "linalg.solveAll: there is no solution"),
+	} {
+		if e := c.0.solveAll(c.1).err() {
+			if e != c.2 {
+				t.errorf("got %q, want %q", e, c.2)
+			}
+		} else {
+			t.errorf("no error, want %q", c.2)
+		}
+	}
+	// A system with one solution gives that of solve, and no free variables.
+	u := matrix([][]float{[]float{2.0, 1.0, -1.0}, []float{-3.0, -1.0, 2.0}, []float{-2.0, 1.0, 2.0}})
+	su := u.solveAll([]float{8.0, -11.0, -3.0}) else e {
+		t.fatal(e)
+		return
+	}
+	if !closeAll(su.particular, []float{2.0, 3.0, -1.0}) || su.basis.len() != 0 || su.free.len() != 0 {
+		t.errorf("solveAll of a system with one solution: %v %v", su.particular, su.basis)
+	}
+	// More equations than unknowns, but consistent: x = 1, y = 2, x + y = 3.
+	o := matrix([][]float{[]float{1.0, 0.0}, []float{0.0, 1.0}, []float{1.0, 1.0}})
+	so := o.solveAll([]float{1.0, 2.0, 3.0}) else e {
+		t.fatal(e)
+		return
+	}
+	if !closeAll(so.particular, []float{1.0, 2.0}) || so.basis.len() != 0 {
+		t.errorf("solveAll of 3 equations in 2 unknowns: %v %v", so.particular, so.basis)
+	}
+	// No equations: every variable is free.
+	z := new(0, 3).solveAll([]float{}) else e {
+		t.fatal(e)
+		return
+	}
+	if z.particular != []float{0.0, 0.0, 0.0} || z.free != []int{0, 1, 2} || z.basis != identity(3).toRows() {
+		t.errorf("solveAll of no equations: %v %v %v", z.particular, z.basis, z.free)
+	}
+}
+
+// testSolveAllRandom solves random systems with more unknowns than equations, some with dependent rows, and checks
+// that every solution it describes solves them.
+func testSolveAllRandom(t testing.T) {
+	next := generator(99)
+	for rows := 1; rows <= 6; rows++ {
+		for cols := rows; cols <= rows + 4; cols++ {
+			m := new(rows, cols)
+			for i := 0; i < rows; i++ {
+				for j := 0; j < cols; j++ {
+					m.set(i, j, next())
+				}
+			}
+			if rows > 1 {
+				for j := 0; j < cols; j++ { // the last row is the sum of the first two (or twice the first)
+					m.set(rows - 1, j, m.at(0, j) + m.at(math.min(1, rows - 2), j))
+				}
+			}
+			want := make([]float, cols)
+			for j := 0; j < cols; j++ {
+				want[j] = next()
+			}
+			b := m.mulVec(want)
+			s := m.solveAll(b) else e {
+				t.fatalf("%dx%d: %s", rows, cols, e)
+				return
+			}
+			if s.basis.len() != cols - m.rank() || s.free.len() != s.basis.len() {
+				t.errorf("%dx%d: %d basis vectors, rank %d", rows, cols, s.basis.len(), m.rank())
+			}
+			for k, v := range s.basis {
+				if !closeAll(m.mulVec(v), make([]float, rows)) || v[s.free[k]] != 1.0 {
+					t.errorf("%dx%d: basis vector %d is not in the null space: %v", rows, cols, k, m.mulVec(v))
+				}
+			}
+			tv := make([]float, s.basis.len())
+			for k := 0; k < tv.len(); k++ {
+				tv[k] = next()
+			}
+			x := s.at(tv)
+			if !closeAll(m.mulVec(x), b) {
+				t.errorf("%dx%d: at(%v) is no solution: %v, want %v", rows, cols, tv, m.mulVec(x), b)
+			}
+			for k, f := range s.free {
+				if !close(x[f], tv[k]) {
+					t.errorf("%dx%d: free variable %d is %v, not %v", rows, cols, f, x[f], tv[k])
+				}
+			}
 		}
 	}
 }

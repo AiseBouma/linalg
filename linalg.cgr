@@ -1,6 +1,7 @@
 // linalg: linear algebra for cgr, on matrices of floats.
 //
-// A Matrix has rows and columns of float numbers. Its methods solve systems of linear equations (solve), bring it into
+// A Matrix has rows and columns of float numbers. Its methods solve systems of linear equations (solve, and solveAll
+// for all solutions of a system with free variables), bring it into
 // reduced row echelon form (rref), give its rank, determinant and inverse (rank, det, inverse) and its LU
 // decomposition (lu: P A = L U, to solve for many right-hand sides). All of them work by Gaussian elimination with
 // partial pivoting: in every column the row with the largest value becomes the pivot, which keeps the rounding errors
@@ -179,6 +180,74 @@ func (m Matrix) solve(b []float) Result<[]float, string> {
 		x[i] = sum / a.data[i * (n + 1) + i]
 	}
 	return Ok(x)
+}
+
+// Solutions describes all solutions of a system m x = b (from solveAll): every solution is particular plus a
+// combination of the vectors of basis, and each combination gives one. There is one basis vector for each free
+// variable: the column free[k] of m has no pivot, and basis[k] has 1 at position free[k] and 0 at the other free
+// variables. Without free variables, basis is empty and particular is the only solution.
+type Solutions struct {
+	particular []float   // the solution in which every free variable is 0
+	basis      [][]float // a basis of the null space of m: the x with m x = 0
+	free       []int     // the columns of the free variables, from left to right
+}
+
+// at gives the solution particular + t[0] basis[0] + t[1] basis[1] + ...: t has a value for each free variable, which
+// is then also the value of that variable in the solution.
+func (s Solutions) at(t []float) []float {
+	if t.len() != s.basis.len() {
+		panic("linalg: Solutions.at with " + strings.itoa(t.len()) + " values for " + strings.itoa(s.basis.len()) +
+			" free variables")
+	}
+	x := s.particular.copy()
+	for k, v := range s.basis {
+		for i := 0; i < x.len(); i++ {
+			x[i] += t[k] * v[i]
+		}
+	}
+	return x
+}
+
+// solveAll gives all solutions of m x = b, for a matrix of any shape (m itself does not change): by Gauss-Jordan
+// elimination of [m | b], the columns with a pivot are determined by the columns without one, the free variables.
+// It gives an error when there is no solution (the equations contradict each other) or when b does not have a value
+// for each row of m.
+func (m Matrix) solveAll(b []float) Result<Solutions, string> {
+	if b.len() != m.rows {
+		return Err("linalg.solveAll: the matrix has " + strings.itoa(m.rows) + " rows, b has " + strings.itoa(b.len()) +
+			" values")
+	}
+	n := m.cols
+	a := new(m.rows, n + 1) // the augmented matrix [m | b]
+	for i := 0; i < m.rows; i++ {
+		for j := 0; j < n; j++ {
+			a.data[i * (n + 1) + j] = m.data[i * n + j]
+		}
+		a.data[i * (n + 1) + n] = b[i]
+	}
+	pivots := a.eliminate(n + 1, true, a.tolerance()).pivots
+	if pivots.len() > 0 && pivots[pivots.len() - 1] == n {
+		return Err("linalg.solveAll: there is no solution")
+	}
+	s := Solutions{particular: make([]float, n)}
+	isPivot := make([]bool, n)
+	for i, p := range pivots {
+		isPivot[p] = true
+		s.particular[p] = a.data[i * (n + 1) + n]
+	}
+	for f := 0; f < n; f++ {
+		if isPivot[f] {
+			continue
+		}
+		v := make([]float, n)
+		v[f] = 1.0
+		for i, p := range pivots {
+			v[p] = -a.data[i * (n + 1) + f]
+		}
+		s.free.append(f)
+		s.basis.append(v)
+	}
+	return Ok(s)
 }
 
 // rref gives the reduced row echelon form of m (m itself does not change): Gauss-Jordan elimination, so that every

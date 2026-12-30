@@ -44,6 +44,8 @@ func main() {
 | `m.row(i)`, `m.toRows()`, `m.copy()`, `println(m)` | a row, all rows, a copy, the matrix row by row |
 | `m.mul(o)`, `m.mulVec(v)` | the product with a matrix or a vector (a panic if the sizes do not fit) |
 | `m.solve(b)` | the `x` with `m x = b`, for a square matrix that is not singular: `Result<[]float, string>` |
+| `m.solveAll(b)` | all solutions of `m x = b`, for a matrix of any shape: `Result<Solutions, string>`, an error if there is none |
+| `s.particular`, `s.basis`, `s.free`, `s.at(t)` | with `Solutions`: one solution, a basis of the null space (one vector per free variable), the columns of the free variables, and the solution with the free variables `t` |
 | `m.rref()` | the reduced row echelon form (a new matrix) |
 | `m.rank()` | the number of linearly independent rows |
 | `m.pivots()` | the columns of the pivots of the echelon form; the others are the free variables |
@@ -52,6 +54,11 @@ func main() {
 | `m.lu()` | the LU decomposition P A = L U, for a square matrix: `Result<LU, string>` |
 | `f.solve(b)`, `f.det()`, `f.singular()` | with an `LU`: solve A x = b by substitution only, the determinant, whether A is singular |
 | `f.l()`, `f.u()`, `f.p()`, `f.permutation()` | the factors L (ones on the diagonal), U and P, and P as positions: row i of P A is row `permutation()[i]` of A |
+
+`solve` gives a solution only when it is the only one. When there are free variables (more unknowns than independent
+equations), `solveAll` describes all solutions: every solution is `s.particular` plus a combination of the vectors of
+`s.basis`. For x + 2y = 3 and 2x + 4y = 6 that is particular `[3 0]` and basis `[[-2 1]]`: the solutions are
+(3 − 2t, t), and `s.at([]float{t})` gives one.
 
 To solve the same matrix for many right-hand sides, make the LU decomposition once and call its `solve` for each: the
 elimination costs about n³ steps, each substitution only n².
