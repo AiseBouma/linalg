@@ -6,11 +6,11 @@
 // button presses that do it. (The lights of part 1 are not used here.)
 //
 // The presses form a system of linear equations: one per counter, with one unknown per button, the number of times
-// it is pressed: the sum of the presses of the buttons that add to counter i is joltage i. The reduced row echelon
-// form of the augmented matrix [A | joltages] (linalg's rref) expresses every pivot variable in the free variables
-// (the columns without a pivot: linalg's pivots). There are only a few free variables, and none can be pressed more
-// often than the smallest joltage of a counter it adds to; so the program tries all their values, computes the pivot
-// variables from them, and keeps the fewest presses whose variables are all whole numbers and not negative.
+// it is pressed: the sum of the presses of the buttons that add to counter i is joltage i. linalg's solveAll gives all
+// solutions of A x = joltages, by Gaussian elimination: one solution plus any combination of a basis vector for each
+// free variable. There are only a few free variables, and none can be pressed more often than the smallest joltage
+// of a counter it adds to; so the program tries all their values, takes the solution for them (Solutions.at), and
+// keeps the fewest presses whose values are all whole numbers and not negative.
 //
 // Without arguments the program solves the example of the puzzle; `cgrc -run main.cgr input.txt` solves your input.
 
@@ -29,14 +29,12 @@ type Machine struct {
 	joltages []int
 }
 
-// System is the reduced row echelon form of the presses of a machine, ready to try values of the free variables.
-type System struct {
-	r      linalg.Matrix // the reduced row echelon form of [A | joltages]
-	pivots []int         // the column of the pivot of each row of r that has one (none for the joltages)
-	free   []int         // the columns of the free variables
-	bounds []int         // the most presses of each free variable
-	values []int         // the values of the free variables being tried
-	best   int           // the fewest presses found so far; -1 if none
+// Search tries the values of the free variables of the solutions of a machine.
+type Search struct {
+	solutions linalg.Solutions
+	bounds    []int   // the most presses of each free variable
+	values    []float // the values of the free variables being tried
+	best      int     // the fewest presses found so far; -1 if none
 }
 
 func main() {
@@ -60,37 +58,29 @@ func main() {
 
 // fewestPresses is the fewest presses that take the counters of m from 0 to its joltages.
 func fewestPresses(m Machine) Result<int, string> {
-	buttons := m.buttons.len()
-	a := linalg.new(m.joltages.len(), buttons + 1) // [A | joltages]
+	a := linalg.new(m.joltages.len(), m.buttons.len())
 	for j, b := range m.buttons {
 		for _, counter := range b {
 			a.set(counter, j, 1.0)
 		}
 	}
-	for i, v := range m.joltages {
-		a.set(i, buttons, float(v))
+	var joltages []float
+	for _, v := range m.joltages {
+		joltages.append(float(v))
 	}
-	pivots := a.pivots()
-	if pivots.len() > 0 && pivots[pivots.len() - 1] == buttons {
-		return Err("the joltages cannot be made: the equations contradict each other")
+	solutions := a.solveAll(joltages) else err {
+		return Err(err)
 	}
-	s := System{r: a.rref(), pivots: pivots, best: -1}
-	isPivot := make([]bool, buttons)
-	for _, c := range pivots {
-		isPivot[c] = true
-	}
-	for j := 0; j < buttons; j++ {
-		if !isPivot[j] {
-			bound := -1 // a button that adds to no counter is never pressed
-			for _, counter := range m.buttons[j] {
-				if bound < 0 || m.joltages[counter] < bound {
-					bound = m.joltages[counter]
-				}
+	s := Search{solutions: solutions, best: -1}
+	for _, j := range solutions.free {
+		bound := 0 // a button that adds to no counter is never pressed
+		for k, counter := range m.buttons[j] {
+			if k == 0 || m.joltages[counter] < bound {
+				bound = m.joltages[counter]
 			}
-			s.free.append(j)
-			s.bounds.append(math.max(bound, 0))
-			s.values.append(0)
 		}
+		s.bounds.append(bound)
+		s.values.append(0.0)
 	}
 	s.try(0)
 	if s.best < 0 {
@@ -100,25 +90,16 @@ func fewestPresses(m Machine) Result<int, string> {
 }
 
 // try tries all values of the free variables from k on, the ones before k having their values in s.values.
-func (s System) try(k int) {
-	if k < s.free.len() {
+func (s Search) try(k int) {
+	if k < s.values.len() {
 		for v := 0; v <= s.bounds[k]; v++ {
-			s.values[k] = v
+			s.values[k] = float(v)
 			s.try(k + 1)
 		}
 		return
 	}
 	presses := 0
-	for _, v := range s.values {
-		presses += v
-	}
-	last := s.r.numCols() - 1 // the column of the joltages
-	for i, _ := range s.pivots {
-		// Row i of the reduced form: x_p + the sum over the free variables f of r[i][f] x_f = r[i][last].
-		x := s.r.at(i, last)
-		for j, f := range s.free {
-			x -= s.r.at(i, f) * float(s.values[j])
-		}
+	for _, x := range s.solutions.at(s.values) {
 		n := math.round(x)
 		if math.abs(x - n) > CLOSE || n < 0.0 {
 			return

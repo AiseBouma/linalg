@@ -33,7 +33,7 @@ func main() {
 ```
 
 `examples/solve` is a complete program. `examples/aoc2025day10` solves part 2 of day 10 of Advent of Code 2025 with
-`rref` and `pivots`: a system of equations with free variables, of which it tries the values. `cgrc doc` shows the documentation of the package from within your project.
+`solveAll`: a system of equations with free variables, of which it tries the values. `cgrc doc` shows the documentation of the package from within your project.
 
 ## What it has
 
