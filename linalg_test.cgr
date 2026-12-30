@@ -1,6 +1,7 @@
 // Tests of linalg: making matrices, solve (exact solutions, pivoting, singular and badly shaped matrices, random
 // systems checked with mulVec), solveAll, rref, rank, pivots, det, the basic operations, inverse, the LU and QR
-// decompositions, and least squares.
+// decompositions, least squares, the null space, the Cholesky decomposition and the eigenvalues of symmetric
+// matrices.
 
 // close says whether a and b differ by at most 1e-9 (relative to their size, at least 1).
 func close(a, b float) bool {
@@ -767,5 +768,206 @@ func testLeastSquares(t testing.T) {
 		}
 	} else {
 		t.error("QR.solve of dependent columns gives no error")
+	}
+}
+
+func testNullSpace(t testing.T) {
+	ns := matrix([][]float{[]float{1.0, 2.0}, []float{2.0, 4.0}}).nullSpace()
+	if ns.len() != 1 || !closeAll(ns[0], []float{-2.0, 1.0}) {
+		t.errorf("nullSpace: %v", ns)
+	}
+	if identity(3).nullSpace().len() != 0 {
+		t.error("the identity has a null space")
+	}
+	next := generator(1618)
+	for rows := 1; rows <= 5; rows++ {
+		for cols := 1; cols <= 7; cols++ {
+			m := new(rows, cols)
+			for i := 0; i < rows; i++ {
+				for j := 0; j < cols; j++ {
+					m.set(i, j, next())
+				}
+			}
+			if rows > 2 {
+				for j := 0; j < cols; j++ { // a dependent row
+					m.set(rows - 1, j, m.at(0, j) - 2.0 * m.at(1, j))
+				}
+			}
+			basis := m.nullSpace()
+			if basis.len() != cols - m.rank() {
+				t.errorf("%dx%d: %d basis vectors, rank %d", rows, cols, basis.len(), m.rank())
+			}
+			for _, v := range basis {
+				if !closeAll(m.mulVec(v), make([]float, rows)) {
+					t.errorf("%dx%d: m v = %v, not 0", rows, cols, m.mulVec(v))
+				}
+			}
+		}
+	}
+}
+
+// randomSymmetric makes an n x n symmetric matrix from the generator next; with definite, it is B^T B + I, which
+// is positive definite.
+func randomSymmetric(n int, next func() float, definite bool) Matrix {
+	b := new(n, n)
+	for i := 0; i < n; i++ {
+		for j := 0; j < n; j++ {
+			b.set(i, j, next())
+		}
+	}
+	if definite {
+		return b.transpose().mul(b).add(identity(n))
+	}
+	return b.add(b.transpose())
+}
+
+func testCholesky(t testing.T) {
+	a := matrix([][]float{[]float{4.0, 12.0, -16.0}, []float{12.0, 37.0, -43.0}, []float{-16.0, -43.0, 98.0}})
+	f := a.cholesky() else e {
+		t.fatal(e)
+		return
+	}
+	if !closeMatrix(f.l(), matrix([][]float{[]float{2.0, 0.0, 0.0}, []float{6.0, 1.0, 0.0}, []float{-8.0, 5.0, 3.0}})) {
+		t.errorf("cholesky: %v", f.l().toRows())
+	}
+	if !close(f.det(), 36.0) {
+		t.errorf("det: %v", f.det())
+	}
+	next := generator(8128)
+	for n := 1; n <= 10; n++ {
+		m := randomSymmetric(n, next, true)
+		g := m.cholesky() else e {
+			t.fatalf("n = %d: %s", n, e)
+			return
+		}
+		l := g.l()
+		if !closeMatrix(l.mul(l.transpose()), m) {
+			t.errorf("n = %d: L L^T != A", n)
+		}
+		for i := 0; i < n; i++ {
+			if l.at(i, i) <= 0.0 {
+				t.errorf("n = %d: a value of the diagonal of L is not positive", n)
+			}
+			for j := i + 1; j < n; j++ {
+				if l.at(i, j) != 0.0 {
+					t.errorf("n = %d: L is not lower triangular", n)
+				}
+			}
+		}
+		d := m.det() else e {
+			t.fatal(e)
+			return
+		}
+		if !close(g.det(), d) {
+			t.errorf("n = %d: Cholesky.det %v, det %v", n, g.det(), d)
+		}
+		want := make([]float, n)
+		for i := 0; i < n; i++ {
+			want[i] = next()
+		}
+		x := g.solve(m.mulVec(want)) else e {
+			t.fatalf("n = %d: %s", n, e)
+			return
+		}
+		if !closeAll(x, want) {
+			t.errorf("n = %d: solve %v, want %v", n, x, want)
+		}
+	}
+	for _, c := range [](Matrix, string){
+		(new(2, 3), "linalg.cholesky: the matrix is not square (2x3)"),
+		(matrix([][]float{[]float{1.0, 2.0}, []float{3.0, 4.0}}), "linalg.cholesky: the matrix is not symmetric"),
+		(matrix([][]float{[]float{1.0, 2.0}, []float{2.0, 1.0}}), "linalg.cholesky: the matrix is not positive definite"),
+		(matrix([][]float{[]float{1.0, 1.0}, []float{1.0, 1.0}}), "linalg.cholesky: the matrix is not positive definite"),
+	} {
+		if e := c.0.cholesky().err() {
+			if e != c.1 {
+				t.errorf("got %q, want %q", e, c.1)
+			}
+		} else {
+			t.errorf("no error, want %q", c.1)
+		}
+	}
+	if e := f.solve([]float{1.0}).err() {
+		if e != "linalg.Cholesky.solve: the matrix has 3 rows, b has 1 values" {
+			t.errorf("Cholesky.solve with a short b: %s", e)
+		}
+	} else {
+		t.error("Cholesky.solve with a short b gives no error")
+	}
+}
+
+func testEigenSymmetric(t testing.T) {
+	a := matrix([][]float{[]float{2.0, 1.0}, []float{1.0, 2.0}})
+	e := a.eigenSymmetric() else err {
+		t.fatal(err)
+		return
+	}
+	if !closeAll(e.values, []float{1.0, 3.0}) {
+		t.errorf("eigenvalues: %v", e.values)
+	}
+	r := math.sqrt(0.5)
+	v0, v1 := e.vectors.col(0), e.vectors.col(1)
+	if !closeAll([]float{math.abs(v0[0]), math.abs(v0[1]), math.abs(v1[0]), math.abs(v1[1])}, []float{r, r, r, r}) ||
+		!close(v0[0], -v0[1]) || !close(v1[0], v1[1]) {
+		t.errorf("eigenvectors: %v", e.vectors.toRows())
+	}
+	// A diagonal matrix: its diagonal, sorted.
+	d := matrix([][]float{[]float{5.0, 0.0, 0.0}, []float{0.0, -1.0, 0.0}, []float{0.0, 0.0, 2.0}})
+	ed := d.eigenSymmetric() else err {
+		t.fatal(err)
+		return
+	}
+	if ed.values != []float{-1.0, 2.0, 5.0} || ed.vectors.col(0) != []float{0.0, 1.0, 0.0} {
+		t.errorf("eigen of a diagonal matrix: %v %v", ed.values, ed.vectors.toRows())
+	}
+	next := generator(5772)
+	for n := 1; n <= 12; n++ {
+		m := randomSymmetric(n, next, n % 2 == 0)
+		g := m.eigenSymmetric() else err {
+			t.fatalf("n = %d: %s", n, err)
+			return
+		}
+		v := g.vectors
+		if !closeMatrix(v.transpose().mul(v), identity(n)) {
+			t.errorf("n = %d: the eigenvectors are not orthonormal", n)
+		}
+		for k := 0; k < n; k++ {
+			lv := v.col(k)
+			for i := 0; i < n; i++ {
+				lv[i] *= g.values[k]
+			}
+			if !closeAll(m.mulVec(v.col(k)), lv) {
+				t.errorf("n = %d: A v != lambda v for eigenvalue %d", n, k)
+			}
+			if k > 0 && g.values[k] < g.values[k - 1] {
+				t.errorf("n = %d: the eigenvalues are not sorted: %v", n, g.values)
+			}
+		}
+		tr := m.trace() else err {
+			t.fatal(err)
+			return
+		}
+		sum := 0.0
+		for _, x := range g.values {
+			sum += x
+		}
+		if !close(sum, tr) {
+			t.errorf("n = %d: the sum of the eigenvalues %v is not the trace %v", n, sum, tr)
+		}
+		if n % 2 == 0 && g.values[0] <= 0.0 {
+			t.errorf("n = %d: a positive definite matrix has eigenvalue %v", n, g.values[0])
+		}
+	}
+	for _, c := range [](Matrix, string){
+		(new(2, 3), "linalg.eigenSymmetric: the matrix is not square (2x3)"),
+		(matrix([][]float{[]float{1.0, 2.0}, []float{3.0, 4.0}}), "linalg.eigenSymmetric: the matrix is not symmetric"),
+	} {
+		if err := c.0.eigenSymmetric().err() {
+			if err != c.1 {
+				t.errorf("got %q, want %q", err, c.1)
+			}
+		} else {
+			t.errorf("no error, want %q", c.1)
+		}
 	}
 }

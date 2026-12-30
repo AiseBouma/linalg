@@ -6,7 +6,9 @@
 // sides). These work by Gaussian elimination with partial pivoting: in every column the row with the largest value
 // becomes the pivot, which keeps the rounding errors small. leastSquares gives the closest solution of a system with
 // more equations than unknowns, by a QR decomposition (qr) with Householder reflections. There are also the usual
-// operations: transpose, add, sub, scale, mul, mulVec, and dot and norm for vectors.
+// operations: transpose, add, sub, scale, mul, mulVec, and dot and norm for vectors. For symmetric matrices there are
+// the Cholesky decomposition (cholesky, for positive definite ones) and the eigenvalues and eigenvectors
+// (eigenSymmetric, by the Jacobi method); nullSpace gives a basis of the x with m x = 0.
 //
 // Whether a value counts as zero is decided with a tolerance relative to the size of the numbers of the matrix:
 // EPSILON times its largest absolute value (at least 1) times its largest dimension. A matrix whose pivots fall below
@@ -366,6 +368,15 @@ func (m Matrix) solveAll(b []float) Result<Solutions, string> {
 		s.basis.append(v)
 	}
 	return Ok(s)
+}
+
+// nullSpace gives a basis of the null space of m: vectors x with m x = 0, one for each free variable, from which every
+// such x is a combination (the basis of solveAll). A matrix whose columns are linearly independent gives none.
+func (m Matrix) nullSpace() [][]float {
+	s := m.solveAll(make([]float, m.rows)) else e {
+		panic("linalg.nullSpace: " + e) // never: x = 0 is always a solution
+	}
+	return s.basis
 }
 
 // rref gives the reduced row echelon form of m (m itself does not change): Gauss-Jordan elimination, so that every
@@ -739,6 +750,183 @@ func (m Matrix) leastSquares(b []float) Result<[]float, string> {
 	return f.solve(b)
 }
 
+// Cholesky is the Cholesky decomposition of a symmetric, positive definite matrix A: A = L L^T, with L lower
+// triangular with positive values on its diagonal. It is about twice as fast as the LU decomposition, and needs no
+// pivoting. Make one with m.cholesky(). The fields are for the library: use the methods.
+type Cholesky struct {
+	factor Matrix // L
+}
+
+// cholesky gives the Cholesky decomposition of m (m itself does not change). It gives an error when m is not square,
+// not symmetric, or not positive definite (x^T m x > 0 for every x that is not 0); so it is also the way to find out
+// whether a symmetric matrix is positive definite.
+func (m Matrix) cholesky() Result<Cholesky, string> {
+	if m.rows != m.cols {
+		return Err("linalg.cholesky: the matrix is not square (" + m.shape() + ")")
+	}
+	tol := m.tolerance()
+	if !m.symmetric(tol) {
+		return Err("linalg.cholesky: the matrix is not symmetric")
+	}
+	n := m.rows
+	l := new(n, n)
+	for j := 0; j < n; j++ {
+		d := m.data[j * n + j]
+		for k := 0; k < j; k++ {
+			d -= l.data[j * n + k] * l.data[j * n + k]
+		}
+		if d <= tol {
+			return Err("linalg.cholesky: the matrix is not positive definite")
+		}
+		ljj := math.sqrt(d)
+		l.data[j * n + j] = ljj
+		for i := j + 1; i < n; i++ {
+			sum := m.data[i * n + j]
+			for k := 0; k < j; k++ {
+				sum -= l.data[i * n + k] * l.data[j * n + k]
+			}
+			l.data[i * n + j] = sum / ljj
+		}
+	}
+	return Ok(Cholesky{factor: l})
+}
+
+// l is the factor L: lower triangular, with A = L L^T.
+func (f Cholesky) l() Matrix {
+	return f.factor.copy()
+}
+
+// det is the determinant of A: the square of the product of the diagonal of L.
+func (f Cholesky) det() float {
+	d := 1.0
+	n := f.factor.rows
+	for i := 0; i < n; i++ {
+		d *= f.factor.data[i * n + i]
+	}
+	return d * d
+}
+
+// solve gives the x for which A x = b, by substitution with L and L^T; b must have a value for each row of A.
+func (f Cholesky) solve(b []float) Result<[]float, string> {
+	n := f.factor.rows
+	if b.len() != n {
+		return Err("linalg.Cholesky.solve: the matrix has " + strings.itoa(n) + " rows, b has " + strings.itoa(b.len()) +
+			" values")
+	}
+	l := f.factor.data
+	x := b.copy()
+	for i := 0; i < n; i++ { // L y = b
+		for k := 0; k < i; k++ {
+			x[i] -= l[i * n + k] * x[k]
+		}
+		x[i] /= l[i * n + i]
+	}
+	for i := n - 1; i >= 0; i-- { // L^T x = y
+		for k := i + 1; k < n; k++ {
+			x[i] -= l[k * n + i] * x[k]
+		}
+		x[i] /= l[i * n + i]
+	}
+	return Ok(x)
+}
+
+// Eigen holds the eigenvalues and eigenvectors of a symmetric matrix A (from eigenSymmetric): A v = lambda v for
+// lambda = values[k] and v the column k of vectors. The values are real and sorted from small to large; the vectors
+// are orthonormal (vectors^T vectors = identity), so A = vectors diag(values) vectors^T.
+type Eigen struct {
+	values  []float
+	vectors Matrix
+}
+
+// MAX_SWEEPS is the most sweeps eigenSymmetric makes over the matrix; it needs far fewer (about 6 to 10).
+const MAX_SWEEPS = 100
+
+// eigenSymmetric gives the eigenvalues and eigenvectors of m, which must be square and symmetric (m itself does not
+// change). It uses the Jacobi method: rotations that each make a pair of values off the diagonal zero, repeated
+// until the values off the diagonal are negligible; that is slower than other methods for large matrices but simple
+// and accurate.
+func (m Matrix) eigenSymmetric() Result<Eigen, string> {
+	if m.rows != m.cols {
+		return Err("linalg.eigenSymmetric: the matrix is not square (" + m.shape() + ")")
+	}
+	if !m.symmetric(m.tolerance()) {
+		return Err("linalg.eigenSymmetric: the matrix is not symmetric")
+	}
+	n := m.rows
+	a := m.copy()
+	v := identity(n)
+	scale := 0.0 // the sum of the squares of all values, which the rotations keep
+	for _, x := range a.data {
+		scale += x * x
+	}
+	done := false
+	for sweep := 0; sweep < MAX_SWEEPS && !done; sweep++ {
+		off := 0.0
+		for p := 0; p < n; p++ {
+			for q := p + 1; q < n; q++ {
+				off += a.data[p * n + q] * a.data[p * n + q]
+			}
+		}
+		if off <= EPSILON * EPSILON * scale {
+			done = true
+			continue
+		}
+		for p := 0; p < n; p++ {
+			for q := p + 1; q < n; q++ {
+				apq := a.data[p * n + q]
+				if apq == 0.0 {
+					continue
+				}
+				// The rotation over the angle phi with cot(2 phi) = theta makes a[p][q] zero; t = tan(phi), the
+				// smaller root of t^2 + 2 theta t - 1 = 0.
+				theta := (a.data[q * n + q] - a.data[p * n + p]) / (2.0 * apq)
+				t := 1.0 / (math.abs(theta) + math.sqrt(theta * theta + 1.0))
+				if theta < 0.0 {
+					t = -t
+				}
+				c := 1.0 / math.sqrt(t * t + 1.0)
+				s := t * c
+				for k := 0; k < n; k++ { // a = a J, v = v J
+					akp, akq := a.data[k * n + p], a.data[k * n + q]
+					a.data[k * n + p] = c * akp - s * akq
+					a.data[k * n + q] = s * akp + c * akq
+					vkp, vkq := v.data[k * n + p], v.data[k * n + q]
+					v.data[k * n + p] = c * vkp - s * vkq
+					v.data[k * n + q] = s * vkp + c * vkq
+				}
+				for k := 0; k < n; k++ { // a = J^T a
+					apk, aqk := a.data[p * n + k], a.data[q * n + k]
+					a.data[p * n + k] = c * apk - s * aqk
+					a.data[q * n + k] = s * apk + c * aqk
+				}
+				a.data[p * n + q] = 0.0
+				a.data[q * n + p] = 0.0
+			}
+		}
+	}
+	if !done {
+		return Err("linalg.eigenSymmetric: no convergence after " + strings.itoa(MAX_SWEEPS) + " sweeps")
+	}
+	// Sort the eigenvalues from small to large, with their vectors.
+	order := make([]int, n)
+	for i := 0; i < n; i++ {
+		order[i] = i
+	}
+	for i := 1; i < n; i++ {
+		for j := i; j > 0 && a.data[order[j] * n + order[j]] < a.data[order[j - 1] * n + order[j - 1]]; j-- {
+			order[j], order[j - 1] = order[j - 1], order[j]
+		}
+	}
+	e := Eigen{values: make([]float, n), vectors: new(n, n)}
+	for k, o := range order {
+		e.values[k] = a.data[o * n + o]
+		for i := 0; i < n; i++ {
+			e.vectors.data[i * n + k] = v.data[i * n + o]
+		}
+	}
+	return Ok(e)
+}
+
 // Elimination is what eliminate found: the column of the pivot of each row that has one, and the sign of the row
 // swaps (1.0 or -1.0).
 private type Elimination struct {
@@ -821,6 +1009,18 @@ private func (m Matrix) check(i, j int) {
 	if i < 0 || i >= m.rows || j < 0 || j >= m.cols {
 		panic("linalg: position (" + strings.itoa(i) + ", " + strings.itoa(j) + ") is outside the " + m.shape() + " matrix")
 	}
+}
+
+// symmetric says whether m (square) equals its transpose, up to tol.
+private func (m Matrix) symmetric(tol float) bool {
+	for i := 0; i < m.rows; i++ {
+		for j := i + 1; j < m.cols; j++ {
+			if math.abs(m.data[i * m.cols + j] - m.data[j * m.cols + i]) > tol {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // sameSize panics if m and o do not have the same size, for the operation op.

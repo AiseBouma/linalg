@@ -2,7 +2,8 @@
 
 Linear algebra for [cgr](https://github.com/AiseBouma/cgr): a package with a `Matrix` type of float numbers, and
 Gaussian elimination to solve systems of linear equations and to get the reduced row echelon form, the rank, the
-determinant, the inverse and the LU decomposition; least squares with a QR decomposition; and the usual operations on
+determinant, the inverse and the LU decomposition; least squares with a QR decomposition; the null space; the
+Cholesky decomposition and the eigenvalues and eigenvectors of symmetric matrices; and the usual operations on
 matrices and vectors.
 
 ## Use
@@ -53,6 +54,7 @@ func main() {
 | `m.rref()` | the reduced row echelon form (a new matrix) |
 | `m.rank()` | the number of linearly independent rows |
 | `m.pivots()` | the columns of the pivots of the echelon form; the others are the free variables |
+| `m.nullSpace()` | a basis of the null space: the vectors x with `m x = 0`, one per free variable |
 | `m.det()` | the determinant, for a square matrix: `Result<float, string>` |
 | `m.inverse()` | the inverse, for a square matrix that is not singular: `Result<Matrix, string>` |
 | `m.lu()` | the LU decomposition P A = L U, for a square matrix: `Result<LU, string>` |
@@ -61,6 +63,10 @@ func main() {
 | `m.leastSquares(b)` | the `x` for which `m x` is as close to `b` as can be, for at least as many rows as columns (independent columns): `Result<[]float, string>` |
 | `m.qr()` | the QR decomposition A = Q R with Householder reflections: `Result<QR, string>` |
 | `f.q()`, `f.r()`, `f.fullRank()`, `f.solve(b)` | with a `QR`: Q (orthonormal columns), R (upper triangular), whether the columns are independent, the least squares solution |
+| `m.cholesky()` | the Cholesky decomposition A = L Lᵀ, for a symmetric positive definite matrix: `Result<Cholesky, string>` (an error says which it is not) |
+| `f.l()`, `f.solve(b)`, `f.det()` | with a `Cholesky`: L, solve A x = b, the determinant |
+| `m.eigenSymmetric()` | the eigenvalues and eigenvectors of a symmetric matrix, by the Jacobi method: `Result<Eigen, string>` |
+| `e.values`, `e.vectors` | with `Eigen`: the eigenvalues from small to large, and the eigenvectors as the columns of a matrix (orthonormal) |
 
 `solve` gives a solution only when it is the only one. When there are free variables (more unknowns than independent
 equations), `solveAll` describes all solutions: every solution is `s.particular` plus a combination of the vectors of
@@ -71,10 +77,15 @@ equations), `solveAll` describes all solutions: every solution is `s.particular`
 measured points (`examples/fit`). It uses a QR decomposition rather than the normal equations AᵀA x = Aᵀb, which lose
 about half of the precision.
 
+For a symmetric matrix, `cholesky` solves twice as fast as `lu`, and its error tells whether the matrix is positive
+definite. `eigenSymmetric` gives A v = λ v for each eigenvalue λ = `e.values[k]` and its eigenvector v =
+`e.vectors.col(k)`, so A = V diag(λ) Vᵀ: what principal component analysis, vibration modes and the spectra of graphs
+need. Matrices that are not symmetric can have complex eigenvalues; those are not in linalg (yet).
+
 To solve the same matrix for many right-hand sides, make the LU decomposition once and call its `solve` for each: the
 elimination costs about n³ steps, each substitution only n².
 
-Everything but `leastSquares` and `qr` uses Gaussian elimination with **partial pivoting**: in each column the row with the largest absolute value
+Most functions use Gaussian elimination (`leastSquares`, `qr`, `cholesky` and `eigenSymmetric` do not) with **partial pivoting**: in each column the row with the largest absolute value
 becomes the pivot, which keeps rounding errors small. A pivot counts as zero when it is at most `linalg.EPSILON`
 (1e-12) times the largest absolute value in the matrix (at least 1) times its largest dimension; so a matrix that is
 singular up to rounding is reported as singular (by `solve`, `inverse` and `LU.solve`), has a lower rank and
