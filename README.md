@@ -32,7 +32,8 @@ func main() {
 }
 ```
 
-`examples/solve` is a complete program. `cgrc doc` shows the documentation of the package from within your project.
+`examples/solve` is a complete program. `examples/aoc2025day10` solves part 2 of day 10 of Advent of Code 2025 with
+`rref` and `pivots`: a system of equations with free variables, of which it tries the values. `cgrc doc` shows the documentation of the package from within your project.
 
 ## What it has
 
@@ -45,6 +46,7 @@ func main() {
 | `m.solve(b)` | the `x` with `m x = b`, for a square matrix that is not singular: `Result<[]float, string>` |
 | `m.rref()` | the reduced row echelon form (a new matrix) |
 | `m.rank()` | the number of linearly independent rows |
+| `m.pivots()` | the columns of the pivots of the echelon form; the others are the free variables |
 | `m.det()` | the determinant, for a square matrix: `Result<float, string>` |
 | `m.inverse()` | the inverse, for a square matrix that is not singular: `Result<Matrix, string>` |
 | `m.lu()` | the LU decomposition P A = L U, for a square matrix: `Result<LU, string>` |
@@ -63,7 +65,7 @@ determinant 0.
 ## Development
 
 `cgrc test .` runs the tests, `cgrc fmt -l .` checks the formatting. CI does both with the `cgrc` of a cgr release, and
-runs the example against `examples/solve/main.out`.
+runs each example against its `main.out`.
 
 ## License
 

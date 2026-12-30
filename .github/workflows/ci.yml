@@ -1,4 +1,4 @@
-# Tests the package with the cgrc of a cgr release: formatting, the tests, and the example against its output.
+# Tests the package with the cgrc of a cgr release: formatting, the tests, and the examples against their output.
 name: ci
 on:
   push:
@@ -24,8 +24,9 @@ jobs:
           if [ -n "$out" ]; then echo "not formatted with cgrc fmt:"; echo "$out"; exit 1; fi
       - name: Tests
         run: cgrc test -v .
-      - name: Example
-        working-directory: examples/solve
+      - name: Examples
         run: |
-          cgrc -o solve main.cgr
-          ./solve | diff main.out -
+          for d in examples/*/; do
+            echo "$d"
+            (cd "$d" && cgrc -o example main.cgr && ./example | diff main.out -)
+          done
