@@ -1,15 +1,17 @@
 // linalg: linear algebra for cgr, on matrices of floats.
 //
 // A Matrix has rows and columns of float numbers. Its methods solve systems of linear equations (solve, and solveAll
-// for all solutions of a system with free variables), bring it into
-// reduced row echelon form (rref), give its rank, determinant and inverse (rank, det, inverse) and its LU
-// decomposition (lu: P A = L U, to solve for many right-hand sides). All of them work by Gaussian elimination with
-// partial pivoting: in every column the row with the largest value becomes the pivot, which keeps the rounding errors
-// small.
+// for all solutions of a system with free variables), bring it into reduced row echelon form (rref), give its rank,
+// determinant and inverse (rank, det, inverse) and its LU decomposition (lu: P A = L U, to solve for many right-hand
+// sides). These work by Gaussian elimination with partial pivoting: in every column the row with the largest value
+// becomes the pivot, which keeps the rounding errors small. leastSquares gives the closest solution of a system with
+// more equations than unknowns, by a QR decomposition (qr) with Householder reflections. There are also the usual
+// operations: transpose, add, sub, scale, mul, mulVec, and dot and norm for vectors.
 //
 // Whether a value counts as zero is decided with a tolerance relative to the size of the numbers of the matrix:
 // EPSILON times its largest absolute value (at least 1) times its largest dimension. A matrix whose pivots fall below
-// it is singular for solve, inverse and LU.solve, has a lower rank, and has determinant 0.
+// it is singular for solve, inverse and LU.solve, has a lower rank, and has determinant 0. The same tolerance on the
+// diagonal of R says whether the columns are linearly dependent for leastSquares and QR.solve.
 
 // EPSILON is the relative tolerance below which a pivot counts as zero (see the top of this module).
 const EPSILON = 1e-12
@@ -56,6 +58,54 @@ func fromRows(rows [][]float) Result<Matrix, string> {
 		}
 	}
 	return Ok(m)
+}
+
+// fromCols makes a matrix of the columns, which must all have the same length.
+func fromCols(cols [][]float) Result<Matrix, string> {
+	rows := 0
+	if cols.len() > 0 {
+		rows = cols[0].len()
+	}
+	m := new(rows, cols.len())
+	for j, col := range cols {
+		if col.len() != rows {
+			return Err("linalg.fromCols: column " + strings.itoa(j) + " has " + strings.itoa(col.len()) +
+				" values, column 0 has " + strings.itoa(rows))
+		}
+		for i, v := range col {
+			m.data[i * m.cols + j] = v
+		}
+	}
+	return Ok(m)
+}
+
+// dot is the dot product of the vectors a and b, which must have the same length: a[0] b[0] + a[1] b[1] + ...
+func dot(a, b []float) float {
+	if a.len() != b.len() {
+		panic("linalg: dot of vectors of " + strings.itoa(a.len()) + " and " + strings.itoa(b.len()) + " values")
+	}
+	sum := 0.0
+	for i := 0; i < a.len(); i++ {
+		sum += a[i] * b[i]
+	}
+	return sum
+}
+
+// norm is the length of the vector v (the Euclidean norm): the square root of the sum of the squares of its values.
+func norm(v []float) float {
+	// Scaled by the largest value, so that the squares of very large or very small values do not overflow or vanish.
+	largest := 0.0
+	for _, x := range v {
+		largest = math.max(largest, math.abs(x))
+	}
+	if largest == 0.0 {
+		return 0.0
+	}
+	sum := 0.0
+	for _, x := range v {
+		sum += (x / largest) * (x / largest)
+	}
+	return largest * math.sqrt(sum)
 }
 
 // numRows is the number of rows of m.
@@ -135,6 +185,74 @@ func (m Matrix) mul(o Matrix) Matrix {
 		}
 	}
 	return r
+}
+
+// col is a copy of column j.
+func (m Matrix) col(j int) []float {
+	m.check(0, j)
+	r := make([]float, m.rows)
+	for i := 0; i < m.rows; i++ {
+		r[i] = m.data[i * m.cols + j]
+	}
+	return r
+}
+
+// transpose gives the transpose of m: its rows become columns, so the value in row i and column j is m.at(j, i).
+func (m Matrix) transpose() Matrix {
+	r := new(m.cols, m.rows)
+	for i := 0; i < m.rows; i++ {
+		for j := 0; j < m.cols; j++ {
+			r.data[j * m.rows + i] = m.data[i * m.cols + j]
+		}
+	}
+	return r
+}
+
+// add gives the sum m + o of two matrices of the same size.
+func (m Matrix) add(o Matrix) Matrix {
+	m.sameSize(o, "add")
+	r := m.copy()
+	for i := 0; i < r.data.len(); i++ {
+		r.data[i] += o.data[i]
+	}
+	return r
+}
+
+// sub gives the difference m - o of two matrices of the same size.
+func (m Matrix) sub(o Matrix) Matrix {
+	m.sameSize(o, "sub")
+	r := m.copy()
+	for i := 0; i < r.data.len(); i++ {
+		r.data[i] -= o.data[i]
+	}
+	return r
+}
+
+// scale gives m with every value multiplied by k.
+func (m Matrix) scale(k float) Matrix {
+	r := m.copy()
+	for i := 0; i < r.data.len(); i++ {
+		r.data[i] *= k
+	}
+	return r
+}
+
+// equals says whether m and o have the same size and exactly the same values. (After a computation, values are
+// rarely exactly equal: compare them with a tolerance of your own.)
+func (m Matrix) equals(o Matrix) bool {
+	return m.rows == o.rows && m.cols == o.cols && m.data == o.data
+}
+
+// trace is the sum of the diagonal of m, which must be square.
+func (m Matrix) trace() Result<float, string> {
+	if m.rows != m.cols {
+		return Err("linalg.trace: the matrix is not square (" + m.shape() + ")")
+	}
+	sum := 0.0
+	for i := 0; i < m.rows; i++ {
+		sum += m.data[i * m.cols + i]
+	}
+	return Ok(sum)
 }
 
 // toString shows m row by row, as println does.
@@ -468,6 +586,159 @@ private func (f LU) substitute(b []float) []float {
 	return x
 }
 
+// QR is the QR decomposition of a matrix A of m rows and n columns, with m >= n: A = Q R, with Q of m x n with
+// orthonormal columns (Q^T Q = identity) and R of n x n upper triangular. It is computed with Householder reflections,
+// which keeps the rounding errors small. Make one with a.qr(); solve gives the least squares solution. The fields are
+// for the library: use the methods.
+type QR struct {
+	factors Matrix  // R above the diagonal, the Householder vectors on and below it
+	rdiag   []float // the diagonal of R
+	tol     float   // the value up to which a value of the diagonal of R counts as zero
+}
+
+// qr gives the QR decomposition of m, which must have at least as many rows as columns (m itself does not change).
+func (m Matrix) qr() Result<QR, string> {
+	if m.rows < m.cols {
+		return Err("linalg.qr: the matrix has fewer rows than columns (" + m.shape() + ")")
+	}
+	rows, n := m.rows, m.cols
+	a := m.copy()
+	f := QR{factors: a, rdiag: make([]float, n), tol: m.tolerance()}
+	for k := 0; k < n; k++ {
+		// The Householder reflection that makes column k zero below the diagonal.
+		v := make([]float, rows - k)
+		for i := k; i < rows; i++ {
+			v[i - k] = a.data[i * n + k]
+		}
+		nrm := norm(v)
+		if nrm != 0.0 {
+			if a.data[k * n + k] < 0.0 {
+				nrm = -nrm
+			}
+			for i := k; i < rows; i++ {
+				a.data[i * n + k] /= nrm
+			}
+			a.data[k * n + k] += 1.0
+			for j := k + 1; j < n; j++ {
+				s := 0.0
+				for i := k; i < rows; i++ {
+					s += a.data[i * n + k] * a.data[i * n + j]
+				}
+				s = -s / a.data[k * n + k]
+				for i := k; i < rows; i++ {
+					a.data[i * n + j] += s * a.data[i * n + k]
+				}
+			}
+		}
+		f.rdiag[k] = -nrm
+	}
+	return Ok(f)
+}
+
+// q is the factor Q: m x n, with orthonormal columns.
+func (f QR) q() Matrix {
+	rows, n := f.factors.rows, f.factors.cols
+	a := f.factors.data
+	q := new(rows, n)
+	for k := n - 1; k >= 0; k-- {
+		q.data[k * n + k] = 1.0
+		if a[k * n + k] == 0.0 {
+			continue
+		}
+		for j := k; j < n; j++ {
+			s := 0.0
+			for i := k; i < rows; i++ {
+				s += a[i * n + k] * q.data[i * n + j]
+			}
+			s = -s / a[k * n + k]
+			for i := k; i < rows; i++ {
+				q.data[i * n + j] += s * a[i * n + k]
+			}
+		}
+	}
+	return q
+}
+
+// r is the factor R: n x n, upper triangular.
+func (f QR) r() Matrix {
+	n := f.factors.cols
+	r := new(n, n)
+	for i := 0; i < n; i++ {
+		r.data[i * n + i] = f.rdiag[i]
+		for j := i + 1; j < n; j++ {
+			r.data[i * n + j] = f.factors.data[i * n + j]
+		}
+	}
+	return r
+}
+
+// fullRank says whether the columns of the matrix are linearly independent (no value of the diagonal of R counts as
+// zero); only then is the least squares solution unique.
+func (f QR) fullRank() bool {
+	for _, d := range f.rdiag {
+		if math.abs(d) <= f.tol {
+			return false
+		}
+	}
+	return true
+}
+
+// solve gives the least squares solution of A x = b: the x for which A x is as close to b as can be (the sum of the
+// squares of the values of A x - b is the least). b must have a value for each row of A, and the columns of A must be
+// linearly independent. For a square matrix it is the solution of A x = b.
+func (f QR) solve(b []float) Result<[]float, string> {
+	rows, n := f.factors.rows, f.factors.cols
+	if b.len() != rows {
+		return Err("linalg.QR.solve: the matrix has " + strings.itoa(rows) + " rows, b has " + strings.itoa(b.len()) +
+			" values")
+	}
+	if !f.fullRank() {
+		return Err("linalg.QR.solve: the columns of the matrix are linearly dependent")
+	}
+	a := f.factors.data
+	x := b.copy()
+	// x = Q^T b, by applying the Householder reflections to b.
+	for k := 0; k < n; k++ {
+		s := 0.0
+		for i := k; i < rows; i++ {
+			s += a[i * n + k] * x[i]
+		}
+		s = -s / a[k * n + k]
+		for i := k; i < rows; i++ {
+			x[i] += s * a[i * n + k]
+		}
+	}
+	// Back substitution: R x = the first n values of Q^T b.
+	for k := n - 1; k >= 0; k-- {
+		x[k] /= f.rdiag[k]
+		for i := 0; i < k; i++ {
+			x[i] -= x[k] * a[i * n + k]
+		}
+	}
+	return Ok(x[0..n])
+}
+
+// leastSquares gives the x for which m x is as close to b as can be: the least squares solution of a system with
+// more equations than unknowns (fitting a line through measured points, for example), by a QR decomposition of m.
+// m must have at least as many rows as columns, and its columns must be linearly independent; for a square matrix
+// that is not singular it is the solution of solve.
+func (m Matrix) leastSquares(b []float) Result<[]float, string> {
+	if m.rows < m.cols {
+		return Err("linalg.leastSquares: the matrix has fewer rows than columns (" + m.shape() + "): use solveAll")
+	}
+	if b.len() != m.rows {
+		return Err("linalg.leastSquares: the matrix has " + strings.itoa(m.rows) + " rows, b has " + strings.itoa(b.len()) +
+			" values")
+	}
+	f := m.qr() else e {
+		return Err(e)
+	}
+	if !f.fullRank() {
+		return Err("linalg.leastSquares: the columns of the matrix are linearly dependent")
+	}
+	return f.solve(b)
+}
+
 // Elimination is what eliminate found: the column of the pivot of each row that has one, and the sign of the row
 // swaps (1.0 or -1.0).
 private type Elimination struct {
@@ -549,6 +820,13 @@ private func (m Matrix) swapRows(i, k int) {
 private func (m Matrix) check(i, j int) {
 	if i < 0 || i >= m.rows || j < 0 || j >= m.cols {
 		panic("linalg: position (" + strings.itoa(i) + ", " + strings.itoa(j) + ") is outside the " + m.shape() + " matrix")
+	}
+}
+
+// sameSize panics if m and o do not have the same size, for the operation op.
+private func (m Matrix) sameSize(o Matrix, op string) {
+	if m.rows != o.rows || m.cols != o.cols {
+		panic("linalg: " + op + " of a " + m.shape() + " and a " + o.shape() + " matrix")
 	}
 }
 

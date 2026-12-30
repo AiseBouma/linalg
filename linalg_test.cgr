@@ -1,5 +1,6 @@
 // Tests of linalg: making matrices, solve (exact solutions, pivoting, singular and badly shaped matrices, random
-// systems checked with mulVec), solveAll, rref, rank, pivots, det, mul, inverse and the LU decomposition.
+// systems checked with mulVec), solveAll, rref, rank, pivots, det, the basic operations, inverse, the LU and QR
+// decompositions, and least squares.
 
 // close says whether a and b differ by at most 1e-9 (relative to their size, at least 1).
 func close(a, b float) bool {
@@ -538,5 +539,233 @@ func testSolveAllRandom(t testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func testBasicOperations(t testing.T) {
+	a := matrix([][]float{[]float{1.0, 2.0, 3.0}, []float{4.0, 5.0, 6.0}})
+	b := matrix([][]float{[]float{6.0, 5.0, 4.0}, []float{3.0, 2.0, 1.0}})
+	if a.transpose().toRows() != [][]float{[]float{1.0, 4.0}, []float{2.0, 5.0}, []float{3.0, 6.0}} {
+		t.errorf("transpose: %v", a.transpose().toRows())
+	}
+	if !a.transpose().transpose().equals(a) {
+		t.error("the transpose of the transpose is not the matrix")
+	}
+	if a.add(b).toRows() != [][]float{[]float{7.0, 7.0, 7.0}, []float{7.0, 7.0, 7.0}} {
+		t.errorf("add: %v", a.add(b).toRows())
+	}
+	if a.sub(b).toRows() != [][]float{[]float{-5.0, -3.0, -1.0}, []float{1.0, 3.0, 5.0}} {
+		t.errorf("sub: %v", a.sub(b).toRows())
+	}
+	if a.scale(2.0).toRows() != [][]float{[]float{2.0, 4.0, 6.0}, []float{8.0, 10.0, 12.0}} {
+		t.errorf("scale: %v", a.scale(2.0).toRows())
+	}
+	if a.at(0, 0) != 1.0 || b.at(0, 0) != 6.0 {
+		t.error("add, sub or scale changes a matrix")
+	}
+	if a.equals(b) || !a.equals(a.copy()) || a.equals(a.transpose()) || new(2, 3).equals(new(3, 2)) {
+		t.error("equals")
+	}
+	if a.col(1) != []float{2.0, 5.0} {
+		t.errorf("col: %v", a.col(1))
+	}
+	c := fromCols([][]float{[]float{1.0, 4.0}, []float{2.0, 5.0}, []float{3.0, 6.0}}) else e {
+		t.fatal(e)
+		return
+	}
+	if !c.equals(a) {
+		t.errorf("fromCols: %v", c.toRows())
+	}
+	if e := fromCols([][]float{[]float{1.0}, []float{2.0, 3.0}}).err() {
+		if e != "linalg.fromCols: column 1 has 2 values, column 0 has 1" {
+			t.errorf("fromCols of ragged columns: %s", e)
+		}
+	} else {
+		t.error("fromCols accepts ragged columns")
+	}
+	tr := matrix([][]float{[]float{1.0, 2.0}, []float{3.0, 4.0}}).trace() else e {
+		t.fatal(e)
+		return
+	}
+	if tr != 5.0 {
+		t.errorf("trace: %v", tr)
+	}
+	if e := a.trace().err() {
+		if e != "linalg.trace: the matrix is not square (2x3)" {
+			t.errorf("trace of a 2x3 matrix: %s", e)
+		}
+	} else {
+		t.error("trace of a 2x3 matrix gives no error")
+	}
+	if dot([]float{1.0, 2.0, 3.0}, []float{4.0, -5.0, 6.0}) != 12.0 || dot([]float{}, []float{}) != 0.0 {
+		t.error("dot")
+	}
+	if norm([]float{3.0, 4.0}) != 5.0 || norm([]float{}) != 0.0 || norm([]float{0.0, -2.0}) != 2.0 {
+		t.errorf("norm: %v", norm([]float{3.0, 4.0}))
+	}
+	if !close(norm([]float{3e200, 4e200}), 5e200) || !close(norm([]float{3e-200, 4e-200}), 5e-200) {
+		t.errorf("norm of very large or small values: %v %v", norm([]float{3e200, 4e200}), norm([]float{3e-200, 4e-200}))
+	}
+	t.panicsWith(func() {
+		a.add(a.transpose())
+	}, "linalg: add of a 2x3 and a 3x2 matrix")
+	t.panicsWith(func() {
+		a.sub(new(1, 1))
+	}, "linalg: sub of a 2x3 and a 1x1 matrix")
+	t.panicsWith(func() {
+		dot([]float{1.0}, []float{1.0, 2.0})
+	}, "linalg: dot of vectors of 1 and 2 values")
+}
+
+func testQR(t testing.T) {
+	next := generator(31415)
+	for rows := 1; rows <= 8; rows++ {
+		for cols := 1; cols <= rows; cols++ {
+			a := new(rows, cols)
+			for i := 0; i < rows; i++ {
+				for j := 0; j < cols; j++ {
+					a.set(i, j, next())
+				}
+			}
+			f := a.qr() else e {
+				t.fatalf("%dx%d: %s", rows, cols, e)
+				return
+			}
+			q, r := f.q(), f.r()
+			if q.numRows() != rows || q.numCols() != cols || r.numRows() != cols || r.numCols() != cols {
+				t.errorf("%dx%d: Q is %dx%d, R is %dx%d", rows, cols, q.numRows(), q.numCols(), r.numRows(), r.numCols())
+				continue
+			}
+			if !closeMatrix(q.mul(r), a) {
+				t.errorf("%dx%d: Q R != A", rows, cols)
+			}
+			if !closeMatrix(q.transpose().mul(q), identity(cols)) {
+				t.errorf("%dx%d: the columns of Q are not orthonormal: %v", rows, cols, q.transpose().mul(q).toRows())
+			}
+			for i := 0; i < cols; i++ {
+				for j := 0; j < i; j++ {
+					if r.at(i, j) != 0.0 {
+						t.errorf("%dx%d: R is not upper triangular", rows, cols)
+					}
+				}
+			}
+			if !f.fullRank() {
+				t.errorf("%dx%d: a random matrix is not of full rank", rows, cols)
+			}
+		}
+	}
+	if e := new(2, 3).qr().err() {
+		if e != "linalg.qr: the matrix has fewer rows than columns (2x3)" {
+			t.errorf("qr of a 2x3 matrix: %s", e)
+		}
+	} else {
+		t.error("qr of a 2x3 matrix gives no error")
+	}
+	// A zero column: R gets a zero on its diagonal, and Q R is still A.
+	z := matrix([][]float{[]float{1.0, 0.0}, []float{2.0, 0.0}, []float{3.0, 0.0}})
+	fz := z.qr() else e {
+		t.fatal(e)
+		return
+	}
+	if fz.fullRank() || !closeMatrix(fz.q().mul(fz.r()), z) {
+		t.errorf("qr of a matrix with a zero column: fullRank %v, Q R = %v", fz.fullRank(), fz.q().mul(fz.r()).toRows())
+	}
+}
+
+func testLeastSquares(t testing.T) {
+	// A line y = c + d x through points that are on it: the fit is exact.
+	xs := []float{0.0, 1.0, 2.0, 3.0}
+	line := new(4, 2)
+	for i, x := range xs {
+		line.set(i, 0, 1.0)
+		line.set(i, 1, x)
+	}
+	exact := line.leastSquares([]float{1.0, 3.0, 5.0, 7.0}) else e {
+		t.fatal(e)
+		return
+	}
+	if !closeAll(exact, []float{1.0, 2.0}) {
+		t.errorf("exact line: %v", exact)
+	}
+	// Points that are not on a line: c = 0.9, d = 0.9 (worked out by hand from the normal equations).
+	ys := []float{1.0, 2.0, 2.0, 4.0}
+	fit := line.leastSquares(ys) else e {
+		t.fatal(e)
+		return
+	}
+	if !closeAll(fit, []float{0.9, 0.9}) {
+		t.errorf("fit: %v", fit)
+	}
+	// The residual of a least squares solution is orthogonal to the columns: A^T (A x - b) = 0.
+	residual := line.mulVec(fit)
+	for i := 0; i < residual.len(); i++ {
+		residual[i] -= ys[i]
+	}
+	if !closeAll(line.transpose().mulVec(residual), []float{0.0, 0.0}) {
+		t.errorf("the residual is not orthogonal to the columns: %v", line.transpose().mulVec(residual))
+	}
+	// Random systems: the same as the normal equations A^T A x = A^T b (which are fine for these small, well
+	// conditioned matrices), and for a square matrix the same as solve.
+	next := generator(2718)
+	for rows := 1; rows <= 8; rows++ {
+		for cols := 1; cols <= rows; cols++ {
+			a := new(rows, cols)
+			b := make([]float, rows)
+			for i := 0; i < rows; i++ {
+				for j := 0; j < cols; j++ {
+					a.set(i, j, next())
+				}
+				if i < cols {
+					a.set(i, i, a.at(i, i) + 25.0)
+				}
+				b[i] = next()
+			}
+			x := a.leastSquares(b) else e {
+				t.fatalf("%dx%d: %s", rows, cols, e)
+				return
+			}
+			at := a.transpose()
+			want := at.mul(a).solve(at.mulVec(b)) else e {
+				t.fatalf("%dx%d: normal equations: %s", rows, cols, e)
+				return
+			}
+			if !closeAll(x, want) {
+				t.errorf("%dx%d: %v, normal equations %v", rows, cols, x, want)
+			}
+			if rows == cols {
+				s := a.solve(b) else e {
+					t.fatalf("%dx%d: %s", rows, cols, e)
+					return
+				}
+				if !closeAll(x, s) {
+					t.errorf("%dx%d: %v, solve %v", rows, cols, x, s)
+				}
+			}
+		}
+	}
+	dependent := matrix([][]float{[]float{1.0, 2.0}, []float{2.0, 4.0}, []float{3.0, 6.0}})
+	for _, c := range [](Matrix, []float, string){
+		(dependent, []float{1.0, 2.0, 3.0}, "linalg.leastSquares: the columns of the matrix are linearly dependent"),
+		(new(2, 3), []float{1.0, 2.0}, "linalg.leastSquares: the matrix has fewer rows than columns (2x3): use solveAll"),
+		(line, []float{1.0}, "linalg.leastSquares: the matrix has 4 rows, b has 1 values"),
+	} {
+		if e := c.0.leastSquares(c.1).err() {
+			if e != c.2 {
+				t.errorf("got %q, want %q", e, c.2)
+			}
+		} else {
+			t.errorf("no error, want %q", c.2)
+		}
+	}
+	f := dependent.qr() else e {
+		t.fatal(e)
+		return
+	}
+	if e := f.solve([]float{1.0, 2.0, 3.0}).err() {
+		if e != "linalg.QR.solve: the columns of the matrix are linearly dependent" {
+			t.errorf("QR.solve of dependent columns: %s", e)
+		}
+	} else {
+		t.error("QR.solve of dependent columns gives no error")
 	}
 }

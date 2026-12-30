@@ -1,0 +1,4 @@
+line:     y = -0.7000 + 3.5600 x
+          distance to the points: 3.2484
+parabola: y = 1.0679 + 0.9082 x + 0.5304 x^2
+          distance to the points: 0.2257
